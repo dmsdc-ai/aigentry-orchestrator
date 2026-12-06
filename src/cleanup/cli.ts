@@ -52,6 +52,10 @@ const PROTECTED_SID = env.ORCHESTRATOR_SID || "orchestrator";
 // lister + killer + self pid so the self/ancestor guard is exercisable with NO
 // real process touched. Same names, same defaults as the shell.
 const CLEANUP_PS_CMD = env.CLEANUP_PS_CMD || "ps";
+// Task 1304 r11 (F01): every ps table this file parses is read in the C locale, so no field
+// it splits on is ever rendered in the caller's language (measured: LANG=ko_KR.UTF-8 on
+// the controller's Mac).
+const PS_ENV: NodeJS.ProcessEnv = { ...env, LC_ALL: "C" };
 const KILL_CMD = env.KILL_CMD || "kill";
 const CLEANUP_SELF_PID = env.CLEANUP_SELF_PID || String(process.pid); // `$$`
 
@@ -85,7 +89,7 @@ function chomp(s: string): string {
  * stdout captured, stderr discarded (`2>/dev/null`). Status 127 for an unrunnable command, as bash.
  * Task 1270: an OPTIONAL bound for THIS call's own spawned child only; absent (every legacy caller) = unchanged.
  */
-function capture(cmd: string, args: string[], bound?: { timeout: number; killSignal: NodeJS.Signals }): { status: number; stdout: string } {
+function capture(cmd: string, args: string[], bound?: { timeout?: number; killSignal?: NodeJS.Signals; env?: NodeJS.ProcessEnv }): { status: number; stdout: string } {
   const r = spawnSync(cmd, args, { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], ...bound });
   if (r.error) return { status: 127, stdout: "" };
   return { status: r.status ?? 1, stdout: r.stdout ?? "" };
@@ -436,7 +440,7 @@ function closeWorkspaceFor(sid: string, json: string): boolean {
  * without touching the real process list.
  */
 function psSnapshot(): string {
-  return capture(CLEANUP_PS_CMD, ["-eo", "pid,ppid,command"]).stdout;
+  return capture(CLEANUP_PS_CMD, ["-eo", "pid,ppid,command"], { env: PS_ENV }).stdout;
 }
 
 /** awk's default field splitting: runs of whitespace, leading whitespace ignored. */
@@ -508,7 +512,7 @@ function selfOrAncestorIn(snap: string, pid: string): boolean {
 type InitialView = "known-versioned" | "known-no-versioned" | "unknown:query-failed" | "unknown:malformed";
 function initialProcessView(sid: string): InitialView {
   // The initial query ONLY: a 2000 ms deadline; its own child is ended with SIGKILL (a timeout is r.error → 127 → unknown).
-  const r = capture(CLEANUP_PS_CMD, ["-eo", "pid,ppid,command"], { timeout: 2000, killSignal: "SIGKILL" });
+  const r = capture(CLEANUP_PS_CMD, ["-eo", "pid,ppid,command"], { timeout: 2000, killSignal: "SIGKILL", env: PS_ENV });
   if (r.status !== 0) return "unknown:query-failed";
   const rows = r.stdout.split("\n");
   if (!r.stdout.endsWith("\n") || !/^\s*PID\s+PPID\s+COMMAND\s*$/.test(rows[0]!)) return "unknown:malformed";

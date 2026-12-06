@@ -139,6 +139,15 @@ and surface checked with `cmux tree` against the owner process's tty.
 EOF
 }
 
+# task 1304 r11 (F05): a sid, host id or row with a control character (newline included) is
+# refused here, before any verb runs and before anything is printed with it. The value is
+# never echoed. (A session row from JSON.stringify carries its control characters escaped.)
+for arg in "$@"; do
+  case "$arg" in
+    *[[:cntrl:]]*) echo "wh-cli.sh: refused — an argument contains a control character; nothing was done" >&2; exit 64 ;;
+  esac
+done
+
 verb="${1:-}"
 [ "$#" -gt 0 ] && shift
 

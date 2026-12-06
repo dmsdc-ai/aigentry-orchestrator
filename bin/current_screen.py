@@ -192,21 +192,52 @@ def recorded_adapter(sid: str) -> str | None:
         # its sid= is exactly `sid`; an old-format v1 record as what it is).
         legacy = sid + ".rec"
         name = want if want in names else (legacy if legacy != want and legacy in names else None)
-        if name is None:
-            return None
-        fd = os.open(name, os.O_RDONLY | o_nofollow | getattr(os, "O_NONBLOCK", 0), dir_fd=dir_fd)
-        try:
-            if not stat.S_ISREG(os.fstat(fd).st_mode):
-                return None
-            raw = os.read(fd, 4097)
-        finally:
-            os.close(fd)
+        # Task 1304 r11 (F03): the earlier open record a re-open set aside (`<stem>.prev`),
+        # read too, so it can stand in for an unusable live record or a pending one whose
+        # opener is gone — the same rule as the layer's _wh_record_read_live.
+        prev_name = want[:-4] + ".prev"
+
+        def read_entry(entry: str) -> bytes | None:
+            fd = os.open(entry, os.O_RDONLY | o_nofollow | getattr(os, "O_NONBLOCK", 0), dir_fd=dir_fd)
+            try:
+                if not stat.S_ISREG(os.fstat(fd).st_mode):
+                    return None
+                return os.read(fd, 4097)
+            finally:
+                os.close(fd)
+
+        raw = read_entry(name) if name is not None else None
+        prev_raw = read_entry(prev_name) if name in (None, want) and prev_name in names else None
     except OSError:
         return None
     finally:
         if dir_fd >= 0:
             os.close(dir_fd)
-    if len(raw) > 4096:
+    record = parse_record(raw, sid)
+    if (name in (None, want) and prev_raw is not None
+            and (record is None or (record[1] == "pending" and opener_gone(record[2])))):
+        earlier = parse_record(prev_raw, sid)
+        if earlier is not None:
+            return earlier[0]
+    return record[0] if record is not None else None
+
+
+def opener_gone(pid: str) -> bool:
+    """True only when the system answers that no process `pid` exists (task 1304 r11, F03)."""
+    if not pid.isdigit() or int(pid) <= 1:
+        return False
+    try:
+        os.kill(int(pid), 0)
+    except ProcessLookupError:
+        return True
+    except OSError:
+        return False
+    return False
+
+
+def parse_record(raw: bytes | None, sid: str) -> tuple[str, str, str] | None:
+    """(adapter, state, opener pid) of one record's bytes; None when absent or malformed."""
+    if raw is None or len(raw) > 4096:
         return None
     try:
         lines = raw.decode("utf-8").split("\n")
@@ -219,12 +250,12 @@ def recorded_adapter(sid: str) -> str | None:
                 or kv.get("state") not in ("pending", "open")
                 or RECORD_ADAPTER.fullmatch(adapter) is None):
             return None
-        return adapter
+        return adapter, kv["state"], kv.get("opener_pid", "")
     fields = lines[0].split("\t")
     if (len(fields) != 3 or fields[0] != "v1" or not fields[2]
             or RECORD_ADAPTER.fullmatch(fields[1]) is None):
         return None
-    return fields[1]
+    return fields[1], "open", ""
 
 
 def layer_screen(sid: str, adapter: str) -> str:

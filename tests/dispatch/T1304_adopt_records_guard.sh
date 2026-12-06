@@ -22,6 +22,19 @@
 #         Python), treated as the old-format record it is (refused, with the manual command),
 #         and the worker is not reported cleaned; a lower-case sid never reads it.
 #   PIN   bash writes, and Python reads, the same encoded record name for a mixed-case sid.
+#   round 11:
+#   F01   the owner's ps answers in the caller's locale unless LC_ALL=C (measured on the
+#         controller's Mac: LANG=ko_KR.UTF-8 renders lstart in Korean); a binding proof under
+#         LANG=ko_KR.UTF-8 still reads the start time and closes.
+#   F02   a warp refusal reaches session-cleanup's output with its manual command.
+#   F03   a re-open that crashed after setting the earlier record aside does not hide it:
+#         lookups (bash and Python) use the set-aside record, and the refusal names it.
+#   F04   adopt refuses a row whose id is another session's, and a row without createdAt.
+#   F05   a sid with a control character is refused at the door; a workspace id with one
+#         is never returned or printed.
+#   F06   an old record whose tmux session is gone is retired by the close (0); while the
+#         session exists, the refusal names the record file.
+#   N07   a quote in a handle is shell-quoted in the manual command.
 #
 # Hermetic: cleanup-close-lib.sh's seams (recording cmux with the cmux-tree route, telepty
 # stub, curl, CLEANUP_PS_CMD and KILL_CMD fakes), a PATH `ps` that answers only the fixture
@@ -58,7 +71,13 @@ cat > "$STUB_BIN/ps" <<EOF
 #!/usr/bin/env bash
 printf '%s\n' "\$*" >> "$T_TMP/owner-ps.log"
 [ "\${1:-}" = -p ] && [ "\${2:-}" = "$OWNER" ] && [ "\${4:-}" = "pid=,tty=,lstart=" ] && [ -e "$T_TMP/owner-alive" ] || exit 1
-printf '%s ttys020 Sun Aug 16 11:00:00 2026\n' "\$2"
+# r11 (F01): like the real ps, the start time is rendered in the caller's locale — here the
+# layout measured on the controller's Mac (LANG=ko_KR.UTF-8) — unless LC_ALL=C.
+if [ "\${LC_ALL:-}" = C ]; then
+  printf '%s ttys020 Sun Aug 16 11:00:00 2026\n' "\$2"
+else
+  printf '%s ttys020 2026년 8월 16일 일요일 11시 00분 00초\n' "\$2"
+fi
 EOF
 chmod +x "$STUB_BIN/ps"
 # cleanup's process table lists r1-sid's `telepty allow` at OWNER; its kill ends the owner.
@@ -75,9 +94,11 @@ exit 0
 EOF
 chmod +x "$STUB_BIN/ps-fake" "$STUB_BIN/kill-fake"
 
-row() { # row <sid> <ws> <surface> [extra json fields]
+row() { # row <sid> <ws> <surface> [extra json fields; default: a createdAt after the owner's start]
+  local extra="${4-__default__}"
+  [ "$extra" = "__default__" ] && extra=',"createdAt":"2026-08-17T12:00:00.123Z"'
   printf '[{"id":"%s","command":"claude","healthStatus":"CONNECTED","cmuxWorkspaceId":"%s","cmuxSurfaceId":"%s","ownerPid":%s%s}]' \
-    "$1" "$2" "$3" "$OWNER" "${4:-}" > "$FAKE_LIST_FILE"
+    "$1" "$2" "$3" "$OWNER" "$extra" > "$FAKE_LIST_FILE"
 }
 row_json() { sed 's/^\[//; s/\]$//' "$FAKE_LIST_FILE"; }
 wh() { env AIGENTRY_WORKSPACE_HOST=cmux "$CC_BASH_BIN" "$CLI" "$@" </dev/null; }
@@ -126,6 +147,38 @@ env CMUX_WORKSPACE_ID="$WS" AIGENTRY_WORKSPACE_HOST=cmux "$CC_BASH_BIN" "$CLI" a
   > /dev/null 2> "$CC_EVID/r01d.err" </dev/null; rc=$?
 cc_expect_exit "$rc" 4 "R01d: adopt of the caller's own workspace is refused (4)"
 ok_if '[ ! -e "$STATE/r1d-sid.rec" ]' "R01d: nothing was written"
+
+# ════ F04 — adopt holds the row to its sid and to a usable createdAt (round 11) ═════════
+touch "$T_TMP/owner-alive"
+row f4-other "$WS" "$SURF"
+wh adopt-for-sid f4-sid "$(row_json)" > /dev/null 2> "$CC_EVID/f04a.err"; rc=$?
+cc_expect_exit "$rc" 1 "F04: adopt refuses a row whose id is another session's"
+cc_has "is not that session's" "F04: and says why" "$CC_EVID/f04a.err"
+ok_if '[ ! -e "$STATE/f4-sid.rec" ]' "F04: nothing was written for f4-sid"
+row f4b-sid "$WS" "$SURF" ''
+wh adopt-for-sid f4b-sid "$(row_json)" > /dev/null 2> "$CC_EVID/f04b.err"; rc=$?
+cc_expect_exit "$rc" 1 "F04: adopt refuses a row without createdAt"
+cc_has "no usable createdAt" "F04: and says why" "$CC_EVID/f04b.err"
+ok_if '[ ! -e "$STATE/f4b-sid.rec" ]' "F04: nothing was written for f4b-sid"
+
+# ════ F05 — control characters never reach the layer's messages (round 11) ══════════════
+env AIGENTRY_WORKSPACE_HOST=cmux "$CC_BASH_BIN" "$CLI" close-for-sid "$(printf 'bad\nsid')" > /dev/null 2> "$CC_EVID/f05a.err" </dev/null; rc=$?
+cc_expect_exit "$rc" 64 "F05: a sid with a newline is refused at the door"
+cc_none "bad" "F05: the refused value is not printed" "$CC_EVID/f05a.err"
+printf '%s' '[{"id":"f5-sid","command":"claude","healthStatus":"CONNECTED","cmuxWorkspaceId":"x\n[workspace-host] close REFUSED: injected"}]' > "$FAKE_LIST_FILE"
+lk=$(wh lookup f5-sid 2> "$CC_EVID/f05b.err")
+ok_if '[ -z "$lk" ]' "F05: a workspace id with a newline is not returned (got: $lk)"
+cc_has "is not a workspace id" "F05: the lookup says why" "$CC_EVID/f05b.err"
+cc_none "injected" "F05: the value is not printed" "$CC_EVID/f05b.err"
+
+# ════ F01 — the owner's start time is read in the C locale whatever LANG is (round 11) ══
+touch "$T_TMP/owner-alive"
+row f1-sid "$WS8" "$SURF8"
+cc_reset_logs f01
+env -u LC_ALL LANG=ko_KR.UTF-8 AIGENTRY_WORKSPACE_HOST=cmux "$CC_BASH_BIN" "$CLI" close-for-sid f1-sid > /dev/null 2> "$CC_EVID/f01.err" </dev/null; rc=$?
+cc_expect_exit "$rc" 0 "F01: under LANG=ko_KR.UTF-8 the binding proof still reads the owner's start and closes"
+cc_assert_cmux_count "close-workspace --workspace $WS8" 1 "F01: the workspace was closed"
+cc_none "start time could not be read" "F01: no start-time refusal" "$CC_EVID/f01.err"
 
 # ════ R06 — a gone ref inside cmux is 0, nothing closed ══════════════════════════════════
 cc_reset_logs r06
@@ -196,6 +249,7 @@ cc_has "the earlier open record of it is restored" "R02: the restore is said" "$
 
 # ════ R09 — a pre-encoding record of an upper-case sid is still its record ═══════════════
 printf 'v1\twarp\ttelepty::E-r9\n' > "$STATE/E-r9.rec"
+tmux __adopt aigentry-warp-E-r9   # r11: the worker's session still exists (F06 retires a gone one)
 lk=$(env -u AIGENTRY_WORKSPACE_HOST "$CC_BASH_BIN" "$CLI" lookup E-r9 2>/dev/null </dev/null)
 ok_if '[ "$lk" = "telepty::E-r9" ]' "R09: bash finds E-r9's raw-name record (lookup=$lk)"
 ok_if '! env -u AIGENTRY_WORKSPACE_HOST "$CC_BASH_BIN" "$CLI" lookup e-r9 2>/dev/null </dev/null | grep -q telepty::' \
@@ -205,6 +259,7 @@ ok_if '[ "$(py_adapter e-r9)" = None ]' "R09: Python's lower-case sid does not r
 env -u AIGENTRY_WORKSPACE_HOST "$CC_BASH_BIN" "$CLI" close-for-sid E-r9 > /dev/null 2> "$CC_EVID/r09.err" </dev/null; rc=$?
 cc_expect_exit "$rc" 1 "R09: it is an old-format record: the close refuses"
 cc_has "tmux kill-session -t '=aigentry-warp-E-r9'" "R09: the refusal names the manual command" "$CC_EVID/r09.err"
+cc_has "then removes the record $STATE/E-r9.rec" "F06: the refusal also names the record file" "$CC_EVID/r09.err"
 # r10: a NON-EMPTY listing without E-r9 (a decoy row). An empty `[]` is corroborated with the
 # daemon by cleanup's #835 preflight, which the fake curl answers 404 → "not trusted" → exit 3
 # before any close (round 9's failure). With a decoy row cleanup takes the orphan arm and
@@ -224,6 +279,34 @@ cc_expect_exit "$rc" 1 "R09: cleanup of that worker is not reported as done whil
 cc_none "workspace host closed" "R09: no closed claim" "$CC_EVID/r09c.out" "$CC_EVID/r09c.err"
 cc_has "session not in telepty list: E-r9" "R09: cleanup took the orphan arm (past the listing preflight)" "$CC_EVID/r09c.out" "$CC_EVID/r09c.err"
 cc_has "workspace host close failed for E-r9 (by sid)" "R09: and the exit 1 is the close-for-sid refusal" "$CC_EVID/r09c.out" "$CC_EVID/r09c.err"
+cc_has "relayed from the layer: [workspace-host] warp close REFUSED" "F02: the warp refusal reaches cleanup's output" "$CC_EVID/r09c.out"
+cc_has "tmux kill-session -t '=aigentry-warp-E-r9'" "F02: with its manual command" "$CC_EVID/r09c.out"
+
+# ════ F06 — an old record whose session is gone is retired (round 11) ════════════════════
+tmux kill-session -t =aigentry-warp-E-r9
+env -u AIGENTRY_WORKSPACE_HOST "$CC_BASH_BIN" "$CLI" close-for-sid E-r9 > /dev/null 2> "$CC_EVID/f06.err" </dev/null; rc=$?
+cc_expect_exit "$rc" 0 "F06: once tmux answers the session is gone, the close of the old record answers 0"
+cc_has "the record is retired" "F06: it says so" "$CC_EVID/f06.err"
+ok_if '[ -e "$STATE/E-r9.closed" ] && [ ! -e "$STATE/E-r9.rec" ]' "F06: the old record became a tombstone" "$(ls -A "$STATE")"
+
+# ════ F03 — a crash after the set-aside never hides the earlier record (round 11) ════════
+env AIGENTRY_WORKSPACE_HOST=warp "$CC_BASH_BIN" "$CLI" open f3-w "$T_TMP" "claude --x" > /dev/null 2>&1 </dev/null
+ok_if 'grep -qx state=open "$STATE/f3-w.rec"' "F03: precondition — f3-w is open and recorded"
+mv "$STATE/f3-w.rec" "$STATE/f3-w.prev"     # what a re-open does first (R02)…
+printf 'v2\nsid=f3-w\nattempt=crashed\nstate=pending\nadapter=warp\nhandle=\nopener_pid=%s\n' "$dead" > "$STATE/f3-w.rec"  # …then it died
+lk=$(env -u AIGENTRY_WORKSPACE_HOST "$CC_BASH_BIN" "$CLI" lookup f3-w 2> "$CC_EVID/f03a.err" </dev/null)
+ok_if '[ "$lk" = "telepty::f3-w" ]' "F03: the lookup finds the earlier, set-aside record (got: $lk)"
+cc_has "using the earlier open record kept at $STATE/f3-w.prev" "F03: and says so" "$CC_EVID/f03a.err"
+ok_if '[ "$(py_adapter f3-w)" = warp ]' "F03: Python reads the set-aside record too"
+printf 'v2\nsid=f3-w\nattempt=running\nstate=pending\nadapter=warp\nhandle=\nopener_pid=%s\n' "$$" > "$STATE/f3-w.rec"
+env AIGENTRY_WORKSPACE_HOST=warp "$CC_BASH_BIN" "$CLI" open f3-w "$T_TMP" "claude --x" > /dev/null 2> "$CC_EVID/f03b.err" </dev/null; rc=$?
+cc_expect_exit "$rc" 2 "F03: an open while another open of f3-w may run is refused"
+cc_has "$STATE/f3-w.prev" "F03: the refusal names the set-aside record as well" "$CC_EVID/f03b.err"
+
+# ════ N07 — a quote in a handle is quoted in the manual command (round 11) ═══════════════
+man=$("$CC_BASH_BIN" -c '. "$1"; _wh_tmux_manual tmux "" "$2"' _ "$CC_REPO_ROOT/bin/lib/workspace-host.sh" "@1'x")
+want_man="tmux kill-window -t '@1'\''x'"
+ok_if '[ "$man" = "$want_man" ]' "N07: the handle is shell-quoted (got: $man)"
 
 # ════ PIN — bash and Python agree on the record name of a mixed-case sid ═════════════════
 env AIGENTRY_WORKSPACE_HOST=headless "$CC_BASH_BIN" "$CLI" open Mx-Pin "$T_TMP" claude > /dev/null 2>&1 </dev/null
