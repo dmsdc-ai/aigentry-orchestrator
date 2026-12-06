@@ -306,7 +306,7 @@ _wh_cmux_record_for_handle() {
     _wh_record_read_live "$f" || continue
     [ "$_WH_REC_ADAPTER" = "cmux" ] || continue
     [ "$(_wh_lc "$_WH_REC_HANDLE")" = "$h" ] || { [ -n "$_WH_REC_CMUX_WS" ] && [ "$(_wh_lc "$_WH_REC_CMUX_WS")" = "$h" ]; } || continue
-    n=$((n + 1)); hit="$f"
+    n=$((n + 1)); hit="$_WH_REC_FILE" # r12 (G01): the file actually matched
   done
   _wh_record_clear
   [ "$n" -eq 1 ] || return 1
@@ -1163,43 +1163,22 @@ _wh_tmux_manual() {
   fi
 }
 
-# _wh_tmux_v1_gone <warp|tmux> — r11 (F06): with an OLD (v1, no identity) record loaded, 0
-# only when tmux itself answers that the record's object does not exist (default server:
-# v1 records predate socket recording). Anything else, including a present object, is 1.
-_wh_tmux_v1_gone() {
-  local out
-  if [ "$1" = "warp" ]; then
-    [ -n "$_WH_REC_SID" ] || return 1
-    out=$(tmux has-session -t "=$(_wh_warp_tmux_name "$_WH_REC_SID")" 2>&1) && return 1
-  else
-    [ -n "$_WH_REC_HANDLE" ] || return 1
-    out=$(tmux display-message -p -t "$_WH_REC_HANDLE" '#{window_id}' 2>&1) && return 1
-  fi
-  _wh_tmux_answer_gone "$out"
-}
-
 # _wh_tmux_release <adapter> <session|window> <label> — the ONE destructive tmux path
 # (close, prune, open rollback): with the record loaded, kill the recorded object only
 # after _wh_tmux_probe says present. 0 released or proven gone; 1 not proven ours (nothing
 # killed, release UNCONFIRMED); 4 it is the caller's own (nothing killed).
 _wh_tmux_release() {
-  local adapter="$1" kind="$2" label="$3" state target own out manual
+  local adapter="$1" kind="$2" label="$3" state target own out manual old="an open that never completed"
   state=$(_wh_tmux_probe)
   manual=$(_wh_tmux_manual "$adapter" "$_WH_REC_SID" "$_WH_REC_HANDLE" "$_WH_REC_TMUX_SOCKET")
   case "$state" in
     gone) return 0 ;;
     present) ;;
     unproven)
-      # r11 (F06): an OLD record whose object tmux answers is gone is retired (tombstoned)
-      # — the session is provably over, so 0. Otherwise the refusal also names the record.
-      if [ "$_WH_REC_VER" = "v1" ] && _wh_tmux_v1_gone "$adapter"; then
-        case "$_WH_REC_FILE" in *.rec) mv -f "$_WH_REC_FILE" "${_WH_REC_FILE%.rec}.closed" 2>/dev/null ;; esac
-        _wh_log "$adapter close: $label has an old record (no tmux identity) and tmux answers that its object no longer exists — nothing was killed; the record is retired"
-        return 0
-      fi
-      # r6 (residual 4): a record without identity (written before round 5) names what
-      # an operator runs, after checking the object is the worker's, to close it by hand.
-      _wh_log "$adapter close REFUSED: $label is recorded without tmux identity (a record from before task 1304 round 5), so it cannot be proven to be this attempt's object — nothing was killed, release UNCONFIRMED; an operator closes it by hand after checking it: $manual, then removes the record $_WH_REC_FILE (wh_close_refused=unproven wh_close_status=unconfirmed wh_close_category=close-refused)"
+      # r6 (residual 4), r11 (F06): a record without identity names what an operator runs,
+      # after checking the object is the worker's, and the record file to remove then.
+      [ "$_WH_REC_VER" = "v1" ] && old="a record from before task 1304 round 5"
+      _wh_log "$adapter close REFUSED: $label is recorded without tmux identity ($old), so it cannot be proven to be this attempt's object — nothing was killed, release UNCONFIRMED; an operator closes it by hand after checking it: $manual, then removes the record $_WH_REC_FILE (wh_close_refused=unproven wh_close_status=unconfirmed wh_close_category=close-refused)"
       return 1 ;;
     *)
       _wh_log "$adapter close REFUSED: $label is not proven to be this attempt's object (tmux probe: $state) — nothing was killed, release UNCONFIRMED; if it is the worker's, an operator closes it by hand after checking it: $manual (wh_close_refused=unproven wh_close_status=unconfirmed wh_close_category=close-refused)"
@@ -2030,7 +2009,8 @@ _wh_record_read_live() {
   fi
   case "$f" in *.rec) prev="${f%.rec}.prev" ;; *) [ -n "$_WH_REC_FILE" ]; return ;; esac
   if [ -f "$prev" ] && [ ! -L "$prev" ] && _wh_record_read "$prev"; then
-    _wh_log "record: $f holds no open in progress (its opener is gone or the file is unusable) — using the earlier open record kept at $prev"
+    [ "${_WH_PREV_SAID:-}" = "$prev" ] || _wh_log "record: $f holds no open in progress (its opener is gone or the file is unusable) — using the earlier open record kept at $prev"
+    _WH_PREV_SAID="$prev" # r12 (G08): said once per invocation
     return 0
   fi
   _wh_record_read "$f"
@@ -2063,7 +2043,7 @@ _wh_record_find() {
     [ -e "$f" ] || continue
     _wh_record_read_live "$f" || continue
     [ "$_WH_REC_ADAPTER" = "$adapter" ] && [ "$_WH_REC_HANDLE" = "$handle" ] || continue
-    n=$((n + 1)); hit="$f"
+    n=$((n + 1)); hit="$_WH_REC_FILE" # r12 (G01): the file actually matched
   done
   if [ "$n" -ne 1 ]; then
     [ "$n" -gt 1 ] && _wh_log "record: $n records name $adapter handle $handle — none is trusted"
@@ -2173,6 +2153,8 @@ _wh_record_mutate() {
   if [ "$op" = "tombstone" ]; then
     if _wh_record_read "$dir/$enc.rec" && [ "$_WH_REC_ATTEMPT" = "$attempt" ]; then
       mv -f "$dir/$enc.rec" "$dir/$enc.closed" 2>/dev/null
+    elif _wh_record_read "$dir/$enc.prev" && [ "$_WH_REC_ATTEMPT" = "$attempt" ]; then
+      mv -f "$dir/$enc.prev" "$dir/$enc.closed" 2>/dev/null # r12 (G05): the set-aside record acted on
     fi
   else
     for ext in rec closed; do

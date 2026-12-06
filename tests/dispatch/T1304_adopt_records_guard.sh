@@ -32,8 +32,8 @@
 #   F04   adopt refuses a row whose id is another session's, and a row without createdAt.
 #   F05   a sid with a control character is refused at the door; a workspace id with one
 #         is never returned or printed.
-#   F06   an old record whose tmux session is gone is retired by the close (0); while the
-#         session exists, the refusal names the record file.
+#   F06   the refusal for an old record names the record file to remove (r12: no automatic
+#         retire — a v1 record carries no tmux socket, so "gone" could not be attributed).
 #   N07   a quote in a handle is shell-quoted in the manual command.
 #
 # Hermetic: cleanup-close-lib.sh's seams (recording cmux with the cmux-tree route, telepty
@@ -249,7 +249,6 @@ cc_has "the earlier open record of it is restored" "R02: the restore is said" "$
 
 # ════ R09 — a pre-encoding record of an upper-case sid is still its record ═══════════════
 printf 'v1\twarp\ttelepty::E-r9\n' > "$STATE/E-r9.rec"
-tmux __adopt aigentry-warp-E-r9   # r11: the worker's session still exists (F06 retires a gone one)
 lk=$(env -u AIGENTRY_WORKSPACE_HOST "$CC_BASH_BIN" "$CLI" lookup E-r9 2>/dev/null </dev/null)
 ok_if '[ "$lk" = "telepty::E-r9" ]' "R09: bash finds E-r9's raw-name record (lookup=$lk)"
 ok_if '! env -u AIGENTRY_WORKSPACE_HOST "$CC_BASH_BIN" "$CLI" lookup e-r9 2>/dev/null </dev/null | grep -q telepty::' \
@@ -282,18 +281,11 @@ cc_has "workspace host close failed for E-r9 (by sid)" "R09: and the exit 1 is t
 cc_has "relayed from the layer: [workspace-host] warp close REFUSED" "F02: the warp refusal reaches cleanup's output" "$CC_EVID/r09c.out"
 cc_has "tmux kill-session -t '=aigentry-warp-E-r9'" "F02: with its manual command" "$CC_EVID/r09c.out"
 
-# ════ F06 — an old record whose session is gone is retired (round 11) ════════════════════
-tmux kill-session -t =aigentry-warp-E-r9
-env -u AIGENTRY_WORKSPACE_HOST "$CC_BASH_BIN" "$CLI" close-for-sid E-r9 > /dev/null 2> "$CC_EVID/f06.err" </dev/null; rc=$?
-cc_expect_exit "$rc" 0 "F06: once tmux answers the session is gone, the close of the old record answers 0"
-cc_has "the record is retired" "F06: it says so" "$CC_EVID/f06.err"
-ok_if '[ -e "$STATE/E-r9.closed" ] && [ ! -e "$STATE/E-r9.rec" ]' "F06: the old record became a tombstone" "$(ls -A "$STATE")"
-
 # ════ F03 — a crash after the set-aside never hides the earlier record (round 11) ════════
 env AIGENTRY_WORKSPACE_HOST=warp "$CC_BASH_BIN" "$CLI" open f3-w "$T_TMP" "claude --x" > /dev/null 2>&1 </dev/null
 ok_if 'grep -qx state=open "$STATE/f3-w.rec"' "F03: precondition — f3-w is open and recorded"
 mv "$STATE/f3-w.rec" "$STATE/f3-w.prev"     # what a re-open does first (R02)…
-printf 'v2\nsid=f3-w\nattempt=crashed\nstate=pending\nadapter=warp\nhandle=\nopener_pid=%s\n' "$dead" > "$STATE/f3-w.rec"  # …then it died
+printf 'v2\nsid=f3-w\nattempt=crashed\nstate=pending\nadapter=tmux\nhandle=\nopener_pid=%s\n' "$dead" > "$STATE/f3-w.rec"  # …then it died (r12 G06: adapter differs from .prev's)
 lk=$(env -u AIGENTRY_WORKSPACE_HOST "$CC_BASH_BIN" "$CLI" lookup f3-w 2> "$CC_EVID/f03a.err" </dev/null)
 ok_if '[ "$lk" = "telepty::f3-w" ]' "F03: the lookup finds the earlier, set-aside record (got: $lk)"
 cc_has "using the earlier open record kept at $STATE/f3-w.prev" "F03: and says so" "$CC_EVID/f03a.err"
@@ -302,6 +294,13 @@ printf 'v2\nsid=f3-w\nattempt=running\nstate=pending\nadapter=warp\nhandle=\nope
 env AIGENTRY_WORKSPACE_HOST=warp "$CC_BASH_BIN" "$CLI" open f3-w "$T_TMP" "claude --x" > /dev/null 2> "$CC_EVID/f03b.err" </dev/null; rc=$?
 cc_expect_exit "$rc" 2 "F03: an open while another open of f3-w may run is refused"
 cc_has "$STATE/f3-w.prev" "F03: the refusal names the set-aside record as well" "$CC_EVID/f03b.err"
+# r12 (G01, G05): a close BY HANDLE proves from the set-aside record and retires it.
+printf 'v2\nsid=f3-w\nattempt=crashed\nstate=pending\nadapter=tmux\nhandle=\nopener_pid=%s\n' "$dead" > "$STATE/f3-w.rec"
+env -u AIGENTRY_WORKSPACE_HOST "$CC_BASH_BIN" "$CLI" close "telepty::f3-w" > /dev/null 2> "$CC_EVID/f03c.err" </dev/null; rc=$?
+cc_expect_exit "$rc" 0 "G01: a close by handle proves the set-aside record's session and closes it"
+ok_if '[ ! -e "$STATE/f3-w.prev" ] && [ -e "$STATE/f3-w.closed" ]' "G05: the set-aside record acted on is retired" "$(ls -A "$STATE")"
+lk=$(env -u AIGENTRY_WORKSPACE_HOST "$CC_BASH_BIN" "$CLI" lookup f3-w 2>/dev/null </dev/null)
+ok_if '[ -z "$lk" ]' "G05: the next lookup no longer returns it (got: $lk)"
 
 # ════ N07 — a quote in a handle is quoted in the manual command (round 11) ═══════════════
 man=$("$CC_BASH_BIN" -c '. "$1"; _wh_tmux_manual tmux "" "$2"' _ "$CC_REPO_ROOT/bin/lib/workspace-host.sh" "@1'x")

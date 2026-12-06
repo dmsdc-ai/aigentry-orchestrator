@@ -139,17 +139,16 @@ and surface checked with `cmux tree` against the owner process's tty.
 EOF
 }
 
-# task 1304 r11 (F05): a sid, host id or row with a control character (newline included) is
-# refused here, before any verb runs and before anything is printed with it. The value is
-# never echoed. (A session row from JSON.stringify carries its control characters escaped.)
-for arg in "$@"; do
-  case "$arg" in
-    *[[:cntrl:]]*) echo "wh-cli.sh: refused — an argument contains a control character; nothing was done" >&2; exit 64 ;;
-  esac
-done
-
 verb="${1:-}"
 [ "$#" -gt 0 ] && shift
+
+# task 1304 r11 (F05), r12 (G03): the verb's sid or host id (its first operand) with a
+# control character (newline included) is refused here, before any verb runs and before
+# anything is printed with it; the value is never echoed. A session-row argument is not
+# checked here: the layer checks the ids it decodes from it.
+case "${1:-}" in
+  *[[:cntrl:]]*) echo "wh-cli.sh: refused — the sid or host id contains a control character; nothing was done" >&2; exit 64 ;;
+esac
 
 # Explicit arms, not `"wh_$verb" "$@"` — a computed function name off argv turns an
 # unknown verb into an arbitrary in-process call against a lib that has 69 of them.
