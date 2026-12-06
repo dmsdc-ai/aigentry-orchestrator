@@ -195,6 +195,10 @@ _wh_refuse_own_surface() {
 # read); surfaces carry id, type and tty ("ttys011", no /dev/). A bogus ref answers
 # `Error: invalid_params: Missing or invalid workspace_id` with rc 1.
 _WH_CMUX_TREE_GONE='Error: invalid_params: Missing or invalid workspace_id'
+# r13: the second gone answer, measured on the Mac for a workspace UUID that existed and was
+# closed (input round13/mac-live-cmux-20261206.txt). Exact text only; accepted whatever the
+# exit status, since that log shows rc=0 printed after it and it can never be a tree answer.
+_WH_CMUX_TREE_NOT_FOUND='Error: not_found: Workspace not found'
 
 _wh_lc() { printf '%s' "${1:-}" | LC_ALL=C tr '[:upper:]' '[:lower:]'; }
 _wh_is_uuid() {
@@ -222,6 +226,7 @@ _wh_cmux_tree_probe() {
   _WH_CX_STATE=unreadable; _WH_CX_WS=""; _WH_CX_SURFACE=""; _WH_CX_TTY=""; _WH_CX_TERMS=""
   command -v "$bin" >/dev/null 2>&1 || return 0
   out=$("$bin" --json --id-format uuids tree --workspace "$handle" 2>&1) || rc=$?
+  [ "$out" = "$_WH_CMUX_TREE_NOT_FOUND" ] && { _WH_CX_STATE=gone; return 0; }
   if [ "$rc" -ne 0 ]; then
     [ "$out" = "$_WH_CMUX_TREE_GONE" ] && _WH_CX_STATE=gone
     return 0
@@ -318,7 +323,7 @@ _wh_cmux_record_for_handle() {
 # it). Sets _WH_CP_STATE=proven|gone|refused and _WH_CP_WHY (for the refusal line).
 _wh_cmux_prove() {
   local handle="$1" sid="${_WH_CTX_SID:-}" info="${_WH_CTX_INFO:-}" ws surf owner otty fields
-  _WH_CP_STATE=refused; _WH_CP_WHY=""
+  _WH_CP_STATE=refused; _WH_CP_WHY=""; _WH_CP_RECORDED=""
   if [ -n "$sid" ]; then _wh_record_load_sid "$sid" || _wh_record_clear
   else _wh_cmux_record_for_handle "$handle" || _wh_record_clear; fi
   [ -n "$sid" ] || sid="$_WH_REC_SID"
@@ -332,7 +337,7 @@ _wh_cmux_prove() {
       present) _WH_CP_STATE=proven ;;
       gone)
         if [ "$(_wh_lc "$handle")" = "$(_wh_lc "$_WH_REC_CMUX_WS")" ] || [ "$handle" = "$_WH_REC_HANDLE" ]; then
-          _WH_CP_STATE=gone
+          _WH_CP_STATE=gone; _WH_CP_RECORDED=1
         else
           _WH_CP_WHY="$handle names no workspace and is not the one recorded for $sid"
         fi ;;
@@ -366,6 +371,7 @@ EOF
   _wh_cmux_tree_probe "$handle" "$ws" "$surf"
   case "$_WH_CX_STATE" in
     present) ;;
+    gone) _WH_CP_STATE=gone; return 0 ;; # r13: nothing to close
     absent) _WH_CP_WHY="$why_rec; telepty's surface is not inside $handle"; return 0 ;;
     mismatch) _WH_CP_WHY="$why_rec; $handle is not telepty's workspace for ${sid:-it}"; return 0 ;;
     *) _WH_CP_WHY="$why_rec; cmux tree gave no usable answer for $handle ($_WH_CX_STATE)"; return 0 ;;
@@ -460,7 +466,7 @@ _wh_cmux_close() {
   case "$own" in
     0) return 4 ;;
     2) return 1 ;; # r6 (Q2): a ref that cannot be resolved is refused
-    3) _wh_log "close: $host_id no longer exists (cmux tree answered that the workspace is invalid) — nothing to close"
+    3) _wh_log "close: $host_id no longer exists (cmux tree answered that the workspace does not exist) — nothing to close"
        return 0 ;; # r9 (R06): a gone ref is not an error
   esac
   if ! command -v cmux >/dev/null 2>&1; then
@@ -471,7 +477,10 @@ _wh_cmux_close() {
   case "$_WH_CP_STATE" in
     proven) ;;
     gone)
-      _wh_log "close: $host_id no longer exists (cmux tree answered that the workspace is invalid) — nothing to close"
+      _wh_log "close: $host_id no longer exists (cmux tree answered that the workspace does not exist) — nothing to close"
+      # r13: the record that names the gone workspace is tombstoned here (a close by UUID
+      # does not always find it by handle: an open-time record's handle is the ref)
+      [ -n "$_WH_CP_RECORDED" ] && _wh_record_mutate "$_WH_REC_SID" "$_WH_REC_ATTEMPT" tombstone
       return 0 ;;
     *)
       _wh_log "close REFUSED: $host_id is not proven to be this session's cmux workspace — $_WH_CP_WHY; nothing was closed; if it is this session's, an operator closes it by hand: cmux close-workspace --workspace $host_id (wh_close_refused=unproven wh_close_category=close-refused)"
@@ -1168,7 +1177,7 @@ _wh_tmux_manual() {
 # after _wh_tmux_probe says present. 0 released or proven gone; 1 not proven ours (nothing
 # killed, release UNCONFIRMED); 4 it is the caller's own (nothing killed).
 _wh_tmux_release() {
-  local adapter="$1" kind="$2" label="$3" state target own out manual old="an open that never completed"
+  local adapter="$1" kind="$2" label="$3" state target own out manual old="a record whose open could not bind the tmux object"
   state=$(_wh_tmux_probe)
   manual=$(_wh_tmux_manual "$adapter" "$_WH_REC_SID" "$_WH_REC_HANDLE" "$_WH_REC_TMUX_SOCKET")
   case "$state" in
@@ -2599,7 +2608,7 @@ wh_adopt_for_sid() {
   case "$own" in
     0) return 4 ;;
     2) _wh_log "adopt REFUSED: $ws could not be resolved — nothing was written"; return 1 ;;
-    3) _wh_log "adopt REFUSED: $ws is gone (cmux answered that the workspace is invalid) — nothing was written"; return 1 ;;
+    3) _wh_log "adopt REFUSED: $ws is gone (cmux answered that the workspace does not exist) — nothing was written"; return 1 ;;
   esac
   _WH_CTX_SID="$sid"; _WH_CTX_INFO="$info"
   _wh_cmux_prove "$ws"

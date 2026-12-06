@@ -203,6 +203,36 @@ cc_expect_exit "$rc" 1 "R04: the adopt of that workspace is refused too"
 cc_has "terminal surfaces, not only the session's" "R04: the adopt refusal says why" "$CC_EVID/r04-adopt.err"
 ok_if '[ ! -e "$STATE/r4-sid.rec" ]' "R04: the refused adopt wrote no record"
 
+# ════ r13 — cmux's second gone answer: "Error: not_found: Workspace not found" ══════════
+# Measured on the Mac for a workspace UUID that existed and was closed. The stub answers it
+# (with rc 0, as that log shows) for every tree call while cmux-tree.mode says notfound.
+WSN1="F1304A0A-0000-4000-8000-000000000001"
+WSN2="F1304A0B-0000-4000-8000-000000000002"; SURFN2="F1304A0B-0000-4000-8000-0000000000A2"
+WSN3="F1304A0C-0000-4000-8000-000000000003"
+printf 'v2\nsid=n1-sid\nattempt=n1-att\nstate=open\nadapter=cmux\nhandle=%s\ncmux_workspace=%s\ncmux_surface=%s\norigin=adopted\n' \
+  "$WSN1" "$WSN1" "surf-$WSN1" > "$STATE/n1-sid.rec"
+printf notfound > "$T_TMP/cmux-tree.mode"
+cc_reset_logs nf1
+wh close "$WSN1" > /dev/null 2> "$CC_EVID/nf1.err"; rc=$?
+cc_expect_exit "$rc" 0 "not_found: a close by UUID of a gone workspace with an adopted record answers 0"
+cc_has "no longer exists" "not_found: it says the workspace is gone" "$CC_EVID/nf1.err"
+ok_if '[ -e "$STATE/n1-sid.closed" ] && [ ! -e "$STATE/n1-sid.rec" ]' "not_found: the record naming it is tombstoned" "$(ls -A "$STATE")"
+cc_assert_cmux_count "close-workspace" 0 "not_found: nothing was closed"
+touch "$T_TMP/owner-alive"; row n2-sid "$WSN2" "$SURFN2"
+cc_reset_logs nf2
+wh close "$WSN2" > /dev/null 2> "$CC_EVID/nf2.err"; rc=$?
+cc_expect_exit "$rc" 0 "not_found: a close by UUID of a gone workspace without a record answers 0"
+cc_assert_cmux_count "close-workspace" 0 "not_found: nothing was closed (no record)"
+t_cmux_seed n3-sid "$WSN3" "" gone
+printf '[{"id":"n3-sid","command":"claude","healthStatus":"CONNECTED","cmuxWorkspaceId":"%s"}]' "$WSN3" > "$FAKE_LIST_FILE"
+cc_reset_logs nf3
+rc=$(cc_run_cleanup nf3 n3-sid)
+cc_expect_exit "$rc" 0 "not_found: session-cleanup of a worker whose workspace is already gone exits 0"
+cc_has "workspace host closed: n3-sid" "not_found: cleanup reports the host side done" "$CC_EVID/nf3.out"
+ok_if '[ -e "$STATE/n3-sid.closed" ]' "not_found: and the record is tombstoned" "$(ls -A "$STATE")"
+cc_assert_cmux_count "close-workspace" 0 "not_found: nothing was closed by cleanup"
+rm -f "$T_TMP/cmux-tree.mode"
+
 # ════ R08 — the owner must not have started after the session was created ════════════════
 touch "$T_TMP/owner-alive"
 row r8-sid "$WS8" "$SURF8" ',"createdAt":"2026-08-16T10:00:00Z"'
@@ -294,12 +324,24 @@ printf 'v2\nsid=f3-w\nattempt=running\nstate=pending\nadapter=warp\nhandle=\nope
 env AIGENTRY_WORKSPACE_HOST=warp "$CC_BASH_BIN" "$CLI" open f3-w "$T_TMP" "claude --x" > /dev/null 2> "$CC_EVID/f03b.err" </dev/null; rc=$?
 cc_expect_exit "$rc" 2 "F03: an open while another open of f3-w may run is refused"
 cc_has "$STATE/f3-w.prev" "F03: the refusal names the set-aside record as well" "$CC_EVID/f03b.err"
-# r12 (G01, G05): a close BY HANDLE proves from the set-aside record and retires it.
-printf 'v2\nsid=f3-w\nattempt=crashed\nstate=pending\nadapter=tmux\nhandle=\nopener_pid=%s\n' "$dead" > "$STATE/f3-w.rec"
-env -u AIGENTRY_WORKSPACE_HOST "$CC_BASH_BIN" "$CLI" close "telepty::f3-w" > /dev/null 2> "$CC_EVID/f03c.err" </dev/null; rc=$?
-cc_expect_exit "$rc" 0 "G01: a close by handle proves the set-aside record's session and closes it"
-ok_if '[ ! -e "$STATE/f3-w.prev" ] && [ -e "$STATE/f3-w.closed" ]' "G05: the set-aside record acted on is retired" "$(ls -A "$STATE")"
-lk=$(env -u AIGENTRY_WORKSPACE_HOST "$CC_BASH_BIN" "$CLI" lookup f3-w 2>/dev/null </dev/null)
+# r12 (G01, G05), r13 (H01): a close BY WINDOW ID — a handle only the by-handle scan can find
+# (a warp marker never reaches it) — proves from the set-aside record and retires it. The
+# crash state of a tmux-adapter worker: its window (marked with its attempt) and earlier
+# open record kept as .prev, and a dead re-open's pending record in front of it.
+tmux __adopt aigentry-h01-t
+W13=$(tmux display-message -p -t =aigentry-h01-t '#{window_id}')
+tmux set-option -w -t "$W13" @aigentry_attempt h01-open
+IFS='|' read -r h_sock h_pid h_start h_sess h_win h_pane <<EOF
+$(tmux display-message -p -t "$W13" '#{socket_path}|#{pid}|#{start_time}|#{session_id}|#{window_id}|#{pane_id}')
+EOF
+printf 'v2\nsid=h01-t\nattempt=h01-open\nstate=open\nadapter=tmux\nhandle=%s\ntmux_socket=%s\ntmux_server=%s:%s\ntmux_session=%s\ntmux_window=%s\ntmux_pane=%s\n' \
+  "$W13" "$h_sock" "$h_pid" "$h_start" "$h_sess" "$h_win" "$h_pane" > "$STATE/h01-t.prev"
+printf 'v2\nsid=h01-t\nattempt=crashed\nstate=pending\nadapter=warp\nhandle=\nopener_pid=%s\n' "$dead" > "$STATE/h01-t.rec"
+env -u AIGENTRY_WORKSPACE_HOST "$CC_BASH_BIN" "$CLI" close "$W13" > /dev/null 2> "$CC_EVID/h01.err" </dev/null; rc=$?
+cc_expect_exit "$rc" 0 "G01: a close by window id proves the set-aside record's window and closes it"
+ok_if '! tmux list-windows 2>/dev/null | grep -qx "$W13"' "G01: the window was killed"
+ok_if '[ ! -e "$STATE/h01-t.prev" ] && [ -e "$STATE/h01-t.closed" ]' "G05: the set-aside record acted on is retired" "$(ls -A "$STATE")"
+lk=$(env -u AIGENTRY_WORKSPACE_HOST "$CC_BASH_BIN" "$CLI" lookup h01-t 2>/dev/null </dev/null)
 ok_if '[ -z "$lk" ]' "G05: the next lookup no longer returns it (got: $lk)"
 
 # ════ N07 — a quote in a handle is quoted in the manual command (round 11) ═══════════════

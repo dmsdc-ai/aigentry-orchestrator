@@ -146,8 +146,8 @@ verb="${1:-}"
 # control character (newline included) is refused here, before any verb runs and before
 # anything is printed with it; the value is never echoed. A session-row argument is not
 # checked here: the layer checks the ids it decodes from it.
-case "${1:-}" in
-  *[[:cntrl:]]*) echo "wh-cli.sh: refused — the sid or host id contains a control character; nothing was done" >&2; exit 64 ;;
+case "$verb${1:-}" in # r13 (H02): the verb too, so an unknown verb is never echoed with one
+  *[[:cntrl:]]*) echo "wh-cli.sh: refused — the verb, sid or host id contains a control character; nothing was done" >&2; exit 64 ;;
 esac
 
 # Explicit arms, not `"wh_$verb" "$@"` — a computed function name off argv turns an

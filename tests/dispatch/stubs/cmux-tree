@@ -15,7 +15,8 @@
 # (task 1304 r10: the optional fifth field puts a SECOND terminal surface, tty ttys777, in
 # the same workspace — the shape R04 must refuse.)
 # matched by id (case-insensitive) or by the exact ref. $T_TMP/cmux-tree.mode, when it
-# holds "garbage" (malformed reply, rc 0) or "refused" (transport error, rc 1), overrides.
+# holds "garbage" (malformed reply, rc 0), "refused" (transport error, rc 1) or "notfound"
+# (r13: the gone answer measured for a closed workspace UUID, given rc 0), overrides.
 # Every call is appended to $T_TMP/cmux-tree.log.
 set -u
 ws=""
@@ -27,6 +28,7 @@ mode=$(cat "$T_TMP/cmux-tree.mode" 2>/dev/null || true)
 case "$mode" in
   garbage) printf '%s\n' 'not json {'; exit 0 ;;
   refused) printf '%s\n' 'Error: failed to connect to cmux daemon' >&2; exit 1 ;;
+  notfound) printf '%s\n' 'Error: not_found: Workspace not found' >&2; exit 0 ;;
 esac
 lc() { printf '%s' "$1" | tr '[:upper:]' '[:lower:]'; }
 hit_id="" hit_surf="" hit_tty="" hit_extra=""
