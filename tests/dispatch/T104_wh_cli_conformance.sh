@@ -146,6 +146,7 @@ all_verbs() {
   eq clear-status "$REF"
   eq close-for-sid "$SID"
   eq close-for-sid "no-such-sid"
+  eq adopt-for-sid "$SID"
   eq read-screen "$REF"
   eq detect-terminal
 }

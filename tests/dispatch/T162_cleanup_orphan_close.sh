@@ -214,7 +214,7 @@ d_wh=$(cc_run_wh "D-wh-close-for-sid" close-for-sid "$SID_D")
 or_scenario D "$SID_D" 0 0 0 "state: active" recorded
 d_rc=$(cc_run_cleanup "D-cleanup" "$SID_D"); or_keep_registry "D-cleanup"
 cc_expect_exit "$d_wh" 0 "[E] D adapter: close-for-sid exits 0 when the close succeeds"
-cc_assert_cmux_count "close-workspace --workspace $HOST_A" 1 "[E] D: the mapped workspace was closed exactly once"
+cc_assert_cmux_count "close-workspace --workspace $OR_WS_ID" 1 "[E] D: the mapped workspace was closed exactly once"
 cc_expect_exit "$d_rc" 0 "[E] D CLI: a healthy orphan close exits 0"
 or_registry_has "set-lifecycle --sid $SID_D --state cleaned" \
   "[E] D POSITIVE SIGNAL: the registry fake DOES record the cleaned mark on success"
@@ -237,9 +237,9 @@ a_rc=$(cc_run_cleanup "A-cleanup" "$SID_A"); or_keep_registry "A-cleanup"
 
 # -- EVIDENCE: the reproduction is real, read off captured argv --
 cc_has "list-workspaces" "[E] A: the orphan lookup fallback actually queried cmux" "$CMUX_CALLS"
-cc_assert_cmux_count "close-workspace --workspace $HOST_A" 1 \
+cc_assert_cmux_count "close-workspace --workspace $OR_WS_ID" 1 \
   "[E] A: close WAS invoked on the resolved host id, exactly once (NOT a skipped close)"
-cc_assert_cmux_count "sidebar-state --workspace $HOST_A" 1 \
+cc_assert_cmux_count "sidebar-state --workspace $OR_WS_ID" 1 \
   "[E] A: the alive re-probe ran exactly once (no new retry loop)"
 cc_has "session not in telepty list: $SID_A" "[E] A: cleanupOne took the telepty-orphan arm" \
   "$CC_EVID/A-cleanup.out" "$CC_EVID/A-cleanup.err"
@@ -297,8 +297,8 @@ or_scenario E "$SID_E" 0 3 1 "Error: ERROR: Tab not found" recorded
 e_rc=$(cc_run_cleanup "E-cleanup" "$SID_E"); or_keep_registry "E-cleanup"
 cc_expect_exit "$e_wh" 0 \
   "[E] E adapter: a failed close whose re-probe ANSWERS 'gone' is legitimately a success"
-cc_assert_cmux_count "close-workspace --workspace $HOST_A" 1 "[E] E: the close was attempted"
-cc_assert_cmux_count "sidebar-state --workspace $HOST_A" 1 "[E] E: the re-probe answered"
+cc_assert_cmux_count "close-workspace --workspace $OR_WS_ID" 1 "[E] E: the close was attempted"
+cc_assert_cmux_count "sidebar-state --workspace $OR_WS_ID" 1 "[E] E: the re-probe answered"
 cc_expect_exit "$e_rc" 0 "[E] E CLI: exit 0 is correct for a genuinely-gone surface"
 or_registry_has "set-lifecycle --sid $SID_E --state cleaned" \
   "[E] E: the cleaned mark IS legitimate when the surface is proven gone"

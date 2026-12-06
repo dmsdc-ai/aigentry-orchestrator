@@ -120,7 +120,7 @@ grep -q 'WARN open' "$T_TMP/q3a.err" && fail "Q3a: a successful capture warned"
 printf '%s' "{\"workspaces\":[{\"ref\":\"workspace:61\",\"title\":\"q3a\",\"current_directory\":\"$T_TMP\"}]}" > "$WS_JSON"
 before=$(closes)
 cli close-for-sid q3a >/dev/null 2>"$T_TMP/q3a-close.err" || fail "Q3a: the recorded workspace was not closed: $(cat "$T_TMP/q3a-close.err")"
-grep -qx 'close-workspace --workspace workspace:61' "$CMUX_LOG" || fail "Q3a: no close-workspace for workspace:61"
+grep -qx 'close-workspace --workspace F1304B61-0000-4000-8000-000000000061' "$CMUX_LOG" || fail "Q3a: no close-workspace for workspace:61's proven id (r9 R05)"
 
 # ── Q3b the record decides: its surface is no longer in that workspace ───────────────
 printf '%s' 'workspace:62' > "$T_TMP/next-ref"
@@ -149,8 +149,8 @@ printf '%s' "{\"workspaces\":[{\"ref\":\"workspace:64\",\"title\":\"pr-rec\",\"c
 t_cmux_tree_line "F1304B65-0000-4000-8000-000000000065" "F1304B65-0000-4000-8000-0000000000A1" ttys065 workspace:65
 rm -f "$AIGENTRY_CMUX_ORPHAN_LEDGER"
 for tick in 1 2 3; do cli prune-orphans "other-live" "" >/dev/null 2>>"$T_TMP/prune.err"; done
-grep -qx 'close-workspace --workspace workspace:64' "$CMUX_LOG" || fail "P: the recorded orphan was not pruned: $(cat "$T_TMP/prune.err")"
-grep -q 'close-workspace --workspace workspace:65' "$CMUX_LOG" && fail "P: an UNRECORDED sandbox workspace was pruned"
+grep -qx 'close-workspace --workspace F1304B64-0000-4000-8000-000000000064' "$CMUX_LOG" || fail "P: the recorded orphan was not pruned: $(cat "$T_TMP/prune.err")"
+grep -Eq 'close-workspace --workspace (workspace:65|F1304B65-0000-4000-8000-000000000065)' "$CMUX_LOG" && fail "P: an UNRECORDED sandbox workspace was pruned"
 grep -q 'wh_close_refused=unproven' "$T_TMP/prune.err" || fail "P: the unrecorded workspace's refusal is not labelled"
 
 echo "T1304B PASS B1..B7 Q3a..Q3c P"

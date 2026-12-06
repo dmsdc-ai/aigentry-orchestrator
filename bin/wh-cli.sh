@@ -45,6 +45,10 @@
 #                                                                  workspace titled with an
 #                                                                  unrecorded sid)
 #                                                                4 refused: the caller's own surface
+#   adopt-for-sid <sid> [session_json]       —                   0 adopted, or nothing to adopt
+#                                                                1 not proven (nothing written)
+#                                                                4 refused: the caller's own surface
+#                                                                  (task 1304 r9; run before teardown)
 #   read-screen <host_id|sid>                viewport text       0 read, 1 read failed,
 #                                            (20: one labelled   20 adapter has no screen reader
 #                                             line)                 (task 1304 D4)
@@ -109,6 +113,9 @@ matching shell function with the same exit code and the same stdout.
   set-status <host_id> <state>            sidebar pill: working|idle|disconnected|connected|unknown
   clear-status <host_id>                  remove the aigentry pill
   close-for-sid <sid> [session_json]      lookup + close in one call
+  adopt-for-sid <sid> [session_json]      record a cmux session's proven workspace while its
+                                          owner runs (0=adopted or nothing to adopt,
+                                          1=not proven, 4=own surface)
   read-screen <host_id|sid>               print the current viewport text
                                           (1=read failed, 20=adapter has no reader)
   detect-terminal                         print the host terminal adapter name
@@ -148,6 +155,7 @@ case "$verb" in
   set-status)      wh_set_status "$@" ;;
   clear-status)    wh_clear_status "$@" ;;
   close-for-sid)   wh_close_for_sid "$@" ;;
+  adopt-for-sid)   wh_adopt_for_sid "$@" ;;
   read-screen)     wh_read_screen "$@" ;;
   detect-terminal) detect_terminal "$@" ;;
   agent-meta-caps)  wh_agent_meta_caps "$@" ;;

@@ -125,16 +125,21 @@ printf '%s\n' "$ERRTXT" | grep -q 'UNKNOWN' || fail "C: the opener failure claim
 run_warp_open FAKE_UNAME=Linux
 [ "$RC" -eq 0 ]                          || fail "E: Linux open rc=$RC want 0 (err: $ERRTXT)"
 printf '%s\n' "$OUT" | grep -qx "$MARK"  || fail "E: Linux stdout='$OUT'"
+# r9 (R10): restored from the base — the tmux-backed open declares no DEGRADED AX gate.
+printf '%s\n' "$ERRTXT" | grep -q 'DEGRADED' && fail "E: the tmux-backed open still declares a DEGRADED AX gate: '$ERRTXT'"
 [ -s "$OSA_LOG" ] && fail "E: an open called osascript"
 
 # --- F: BC2 ready_attestation declared --------------------------------------------
 att=$(PATH="$PATH_W" "$BASH_BIN" -c '. "'"$LIB"'"; _wh_warp_ready_attestation')
 [ "$att" = "process" ]                   || fail "F: warp ready_attestation='$att' want 'process'"
+# r9 (R10): restored from the base — the same attestation on Linux.
+att2=$(PATH="$PATH_W" FAKE_UNAME=Linux "$BASH_BIN" -c '. "'"$LIB"'"; _wh_warp_ready_attestation')
+[ "$att2" = "process" ]                  || fail "F: warp ready_attestation(Linux)='$att2' want 'process'"
 
 # --- H: BC2 — the public verb set --------------------------------------------------
 verbs=$("$BASH_BIN" -c '. "'"$LIB"'"; declare -F | sed -n "s/^declare -f //p" | grep "^wh_" | sort | tr "\n" " "')
 # task 1304 ADR D4: wh_read_screen reopens the boundary on purpose (readiness reads it).
-want="wh_agent_meta_caps wh_agent_meta_clear wh_agent_meta_set wh_alive wh_clear_status wh_close wh_close_for_sid wh_focus wh_list_ids wh_lookup wh_open wh_prune_orphans wh_read_screen wh_set_status "
+want="wh_adopt_for_sid wh_agent_meta_caps wh_agent_meta_clear wh_agent_meta_set wh_alive wh_clear_status wh_close wh_close_for_sid wh_focus wh_list_ids wh_lookup wh_open wh_prune_orphans wh_read_screen wh_set_status "
 [ "$verbs" = "$want" ] || fail "H: public verb set drift.
   got:  $verbs
   want: $want"

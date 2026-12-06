@@ -70,8 +70,9 @@ AIGENTRY_WORKSPACE_HOST=cmux bash -c "
   . '$REPO_ROOT/bin/lib/workspace-host.sh'
   wh_close_for_sid '$ORPHAN'
 "
-grep -qx "$REF" "$CLOSE_CALLS" \
-  || fail "wh_close_for_sid did NOT close the orphan ref ($REF). close log:
+# r9 (R05): the close names the workspace id the proof established, not the ref
+grep -qx "f1330001-0000-4000-8000-000000000007" "$CLOSE_CALLS" \
+  || fail "wh_close_for_sid did NOT close the orphan ref ($REF) by its proven workspace id. close log:
 $(cat "$CLOSE_CALLS")"
 
 # 3. r6 (F01): an orphan this layer NEVER recorded, titled with its sid, is neither

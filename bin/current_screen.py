@@ -185,8 +185,13 @@ def recorded_adapter(sid: str) -> str | None:
     try:
         dir_fd = os.open(root, os.O_RDONLY | o_directory)
         with os.scandir(dir_fd) as entries:
-            name = next((e.name for e in entries
-                         if e.name == want and e.is_file(follow_symlinks=False)), None)
+            names = {e.name for e in entries if e.is_file(follow_symlinks=False)}
+        # Task 1304 r9 (R09): a record written before the encoding, under the raw name
+        # `<sid>.rec`, is still this sid's when the encoded name has none — matched as the
+        # exact listed entry name, then held to the same rules below (a v2 record only when
+        # its sid= is exactly `sid`; an old-format v1 record as what it is).
+        legacy = sid + ".rec"
+        name = want if want in names else (legacy if legacy != want and legacy in names else None)
         if name is None:
             return None
         fd = os.open(name, os.O_RDONLY | o_nofollow | getattr(os, "O_NONBLOCK", 0), dir_fd=dir_fd)

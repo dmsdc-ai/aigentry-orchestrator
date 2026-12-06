@@ -101,6 +101,7 @@ grep -q 'kill-session' "$TMUX_STUB_STATE/log" 2>/dev/null && fail "an unrecorded
 #    (c) proven present                         -> alive (0)
 #    (d) its session was killed                 -> gone  (1)
 #    (e) server restarted, ids reused, no marker-> INDETERMINATE -> alive (0)
+#    (f) no tmux server on the recorded socket  -> gone  (1)   (r9 R10: restored)
 # Never "gone" on an unprobeable or unproven path (the #486 guard).
 # ===========================================================================
 make_uname "Darwin"
@@ -124,6 +125,9 @@ rc=$(alive_rc "$MARK_GONE")
 tmux __restart; tmux __adopt aigentry-warp-x; tmux __adopt aigentry-warp-y
 rc=$(alive_rc "$MARK_ALIVE")
 [ "$rc" = "0" ] || fail "alive(restarted server, ids reused) returned '$rc', expected 0 (indeterminate)"
+rm -f "$TMUX_STUB_STATE"/srv.*   # the server on the recorded socket is gone: tmux answers "no server running"
+rc=$(alive_rc "$MARK_ALIVE")
+[ "$rc" = "1" ] || fail "alive(no tmux server) returned '$rc', expected 1 (gone)"
 
 # ===========================================================================
 # 3) No blind destructive op: _wh_warp_close never sends a key or touches a window. It

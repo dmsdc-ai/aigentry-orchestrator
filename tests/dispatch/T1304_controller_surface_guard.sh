@@ -150,7 +150,7 @@ t_cmux_seed t1304-other "F1304042-0000-4000-8000-000000000042" "workspace:42"
 env CMUX_WORKSPACE_ID="$CTRL" AIGENTRY_WORKSPACE_HOST=cmux "$CC_BASH_BIN" "$CC_WH_CLI" close "workspace:42" \
   > /dev/null 2> "$CC_EVID/p2-control.err"
 cc_expect_exit "$?" 0 "P2 control: another workspace still closes"
-cc_assert_cmux_count "close-workspace --workspace workspace:42" 1 "P2 control: that close reached cmux"
+cc_assert_cmux_count "close-workspace --workspace F1304042-0000-4000-8000-000000000042" 1 "P2 control: that close reached cmux, by the proven workspace id (r9 R05)"
 
 # r6 (Q2): a REF is compared with the caller's workspace only after cmux tree resolves it.
 cc_reset_logs P2-ref-own
@@ -160,9 +160,13 @@ env CMUX_WORKSPACE_ID="$CTRL" AIGENTRY_WORKSPACE_HOST=cmux "$CC_BASH_BIN" "$CC_W
 cc_expect_exit "$?" 4 "Q2: a ref that resolves to the caller's own workspace is refused as own surface"
 cc_assert_cmux_count "close-workspace" 0 "Q2 own ref: no close-workspace"
 cc_reset_logs P2-ref-unresolved
+# r9 (R06): a ref cmux answers as INVALID is gone (0, T1304_adopt_records_guard R06); a ref it
+# cannot answer for at all (transport error) is still refused while CMUX_WORKSPACE_ID is set.
+printf refused > "$T_TMP/cmux-tree.mode"
 env CMUX_WORKSPACE_ID="$CTRL" AIGENTRY_WORKSPACE_HOST=cmux "$CC_BASH_BIN" "$CC_WH_CLI" close "workspace:404" \
   > /dev/null 2> "$CC_EVID/p2-ref-unresolved.err"
 cc_expect_exit "$?" 1 "Q2: a ref cmux cannot resolve is refused while CMUX_WORKSPACE_ID is set"
+rm -f "$T_TMP/cmux-tree.mode"
 cc_has "wh_close_refused=unresolved" "Q2: the unresolved refusal is labelled" "$CC_EVID/p2-ref-unresolved.err"
 cc_assert_cmux_count "close-workspace" 0 "Q2 unresolved ref: no close-workspace"
 

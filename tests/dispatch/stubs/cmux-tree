@@ -11,7 +11,9 @@
 # the measured `Error: invalid_params: Missing or invalid workspace_id` with rc 1.
 #
 # Data: $T_TMP/cmux-tree.txt, one workspace per line:
-#   <workspace-id>|<surface-id or "-" for none>|<tty>|<ref or empty>
+#   <workspace-id>|<surface-id or "-" for none>|<tty>|<ref or empty>[|<second terminal surface id>]
+# (task 1304 r10: the optional fifth field puts a SECOND terminal surface, tty ttys777, in
+# the same workspace — the shape R04 must refuse.)
 # matched by id (case-insensitive) or by the exact ref. $T_TMP/cmux-tree.mode, when it
 # holds "garbage" (malformed reply, rc 0) or "refused" (transport error, rc 1), overrides.
 # Every call is appended to $T_TMP/cmux-tree.log.
@@ -27,12 +29,12 @@ case "$mode" in
   refused) printf '%s\n' 'Error: failed to connect to cmux daemon' >&2; exit 1 ;;
 esac
 lc() { printf '%s' "$1" | tr '[:upper:]' '[:lower:]'; }
-hit_id="" hit_surf="" hit_tty=""
+hit_id="" hit_surf="" hit_tty="" hit_extra=""
 if [ -f "$T_TMP/cmux-tree.txt" ]; then
-  while IFS='|' read -r id surf tty ref; do
+  while IFS='|' read -r id surf tty ref extra; do
     [ -n "$id" ] || continue
     if [ "$(lc "$id")" = "$(lc "$ws")" ] || { [ -n "$ref" ] && [ "$ref" = "$ws" ]; }; then
-      hit_id="$id"; hit_surf="$surf"; hit_tty="$tty"; break
+      hit_id="$id"; hit_surf="$surf"; hit_tty="$tty"; hit_extra="$extra"; break
     fi
   done < "$T_TMP/cmux-tree.txt"
 fi
@@ -42,6 +44,7 @@ if [ -z "$hit_id" ]; then
 fi
 surfaces=""
 [ "$hit_surf" = "-" ] || surfaces=$(printf '{"id":"%s","type":"terminal","tty":"%s","title":"fixture"}' "$hit_surf" "$hit_tty")
+[ -z "$hit_extra" ] || surfaces="${surfaces:+$surfaces,}$(printf '{"id":"%s","type":"terminal","tty":"ttys777","title":"fixture-second"}' "$hit_extra")"
 decoy='{"workspace_id":"CA11E400-0000-4000-8000-00000000DEC0","surface_id":"CA11E400-0000-4000-8000-00000000DEC1","surface_type":"terminal"}'
 printf '{"active":%s,"caller":%s,"windows":[{"id":"fixture-window","workspace_count":1,"workspaces":[{"id":"%s","panes":[{"id":"fixture-pane","surfaces":[%s]}],"title":"fixture"}]}]}\n' \
   "$decoy" "$decoy" "$hit_id" "$surfaces"

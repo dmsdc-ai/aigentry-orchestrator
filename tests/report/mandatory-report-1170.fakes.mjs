@@ -198,6 +198,9 @@ async function fakeMain() {
       if (verb === "lookup") done(0, "");
       if (verb === "alive") done(0);
       if (verb === "close-for-sid" || verb === "close") done(0);
+      // task 1304 r9 (R01): session-cleanup asks the layer to adopt before its teardown; the
+      // fake answers "nothing to adopt" (0), which leaves every other call as it was.
+      if (verb === "adopt-for-sid") done(0);
       unexpected();
       break;
     }

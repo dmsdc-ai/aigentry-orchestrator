@@ -172,7 +172,8 @@ function captureBoth(cmd: string, args: string[]): { status: number; stdout: str
  * even bounded — this command also drives warp and headless adapters, whose
  * stderr is arbitrary subprocess output (pane text, credentials, control
  * sequences). An absent or unrecognised token means UNCONFIRMED with a generic
- * category, which is the fail-safe reading.
+ * category, which is the fail-safe reading. The one exception (task 1304 r9, R07) is
+ * the layer's own labelled refusal line, selected and sanitised by whRefusalLines.
  */
 const WH_CLOSE_CATEGORIES = new Set([
   "host-unreachable",
@@ -224,6 +225,20 @@ function whCloseCategory(stderr: string): string {
  */
 function whCloseRefused(status: number, stderr: string): boolean {
   return status === 4 && /(^|[^A-Za-z0-9_-])wh_close_refused=own-surface([^A-Za-z0-9_-]|$)/m.test(stderr);
+}
+
+/**
+ * Task 1304 r9 (R07): the layer's OWN refusal lines are relayed, so the operator learns that
+ * nothing was closed because the surface is not proven this session's, and which command
+ * closes it by hand. Only lines the layer generated are taken — `[workspace-host] …
+ * REFUSED … wh_close_refused=unproven|unresolved` — never the rest of the stream, which
+ * stays unrelayed (#1162: adapter stderr can carry pane text or credentials). Control,
+ * line-separator and bidi characters are removed and each line is bounded.
+ */
+function whRefusalLines(stderr: string): string[] {
+  return stderr.split("\n")
+    .filter((l) => /^\[workspace-host\] .*REFUSED.*wh_close_refused=(unproven|unresolved)([^A-Za-z0-9_-]|$)/.test(l))
+    .map((l) => l.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029\u202a-\u202e\u2066-\u2069]/g, "").slice(0, 600));
 }
 
 // ── output ──────────────────────────────────────────────────────────────────
@@ -371,6 +386,20 @@ function disconnectedSids(): string[] {
  * to propagate — that gap is a separate open limitation, not a failure measured
  * here.
  */
+/**
+ * Task 1304 r9 (R01): `wh adopt-for-sid <sid> <json>` — the layer proves the session's
+ * telepty binding (surface in workspace, the owner's tty and start) while the owner is
+ * alive and records it, so the close after Step 1's teardown can prove the workspace from
+ * the record. 0 = adopted or nothing to adopt (said only by the layer); anything else is
+ * logged and changes nothing.
+ */
+function adoptBeforeTeardown(sid: string, json: string): void {
+  const r = captureBoth(WH_CLI, ["adopt-for-sid", sid, json]);
+  if (r.status === 0) return;
+  for (const line of whRefusalLines(r.stderr)) log(`relayed from the layer: ${line}`);
+  log(`workspace host could not record ${sid}'s workspace before teardown (rc ${r.status}) — nothing was written; the close below decides as before`);
+}
+
 function closeWorkspaceFor(sid: string, json: string): boolean {
   const hostId = chomp(wh(["lookup", sid, json]).stdout);
   if (!hostId) {
@@ -393,6 +422,7 @@ function closeWorkspaceFor(sid: string, json: string): boolean {
   // the only honest verdict is UNCONFIRMED with the adapter's bounded category
   // and none of its text.
   const category = whCloseCategory(closed.stderr);
+  for (const line of whRefusalLines(closed.stderr)) log(`relayed from the layer: ${line}`);
   log(`workspace host close failed for ${sid} (${hostId}): release UNCONFIRMED — neither release nor retention was observed [${category}]`);
   err(`workspace host close non-zero for ${sid} (${hostId}) [${category}]`);
   return false;
@@ -794,7 +824,8 @@ function cleanupOne(sid: string, force: boolean): number {
     // normal arm binds the closeWorkspaceFor result — discarding it reported a
     // success the adapter never gave. captureBoth rather than wh because the
     // category token is on fd 2; the stream itself is still never relayed, only
-    // the closed vocabulary that whCloseCategory owns. The no-mapping case is
+    // the closed vocabulary that whCloseCategory owns and the layer's own labelled
+    // refusal lines (whRefusalLines, task 1304 r9). The no-mapping case is
     // unaffected: the adapter returns 0 when the lookup found no host id, so
     // there is no close and no failure to propagate.
     const closed = captureBoth(WH_CLI, ["close-for-sid", sid]);
@@ -804,6 +835,7 @@ function cleanupOne(sid: string, force: boolean): number {
       err(`workspace host close-for-sid refused for ${sid}: own surface`);
     } else if (!closeOk) {
       const category = whCloseCategory(closed.stderr);
+      for (const line of whRefusalLines(closed.stderr)) log(`relayed from the layer: ${line}`);
       log(`workspace host close failed for ${sid} (by sid): release UNCONFIRMED — neither release nor retention was observed [${category}]`);
       err(`workspace host close-for-sid non-zero for ${sid} [${category}]`);
     }
@@ -818,6 +850,10 @@ function cleanupOne(sid: string, force: boolean): number {
   }
   // #1162 — pinned, display-only metadata clear BEFORE the legacy kill (log-only).
   clearAgentMetaPinned(sid, rows, cap);
+  // Task 1304 r9 (R01): BEFORE the process teardown, while the session's owner still runs,
+  // the layer may record a cmux session's proven workspace when it has no record identity
+  // yet. Never fatal: a refusal writes nothing, and the close below decides as it would have.
+  adoptBeforeTeardown(sid, info);
   // Step 1 — kill parent (load-bearing; auto-deregisters most cases)
   killParentTeleptyAllow(sid);
   // Step 2 — workspace host close via adapter seam (best-effort)
