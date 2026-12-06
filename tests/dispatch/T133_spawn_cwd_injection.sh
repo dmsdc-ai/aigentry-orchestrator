@@ -171,57 +171,23 @@ for form in semi dollar tick quote; do
   assert_clean "C ($form, AIGENTRY_WH_LEGACY_SPAWN=1 inline arm, rc=$RC)"
 done
 
-# --- D) _wh_warp_open — the pane command it writes into the tab_config TOML --------
-# Warp runs `commands = ["<line>"]` as a shell command line in the new surface; since
-# task 1304 that line is `exec tmux new-session -A -s <name> -c <cwd> <wrapper>`, and
-# tmux runs <wrapper> through a shell in <cwd>. There is no hermetic Warp, so the seam
-# is the OPENER: `_wh_warp_deeplink_open` shells out to open(1)/xdg-open, and a fake one
-# does exactly what Warp does — read the TOML, TOML-unescape commands[0], run it — plus
-# keeps a copy, because _wh_warp_open GCs the TOML when its ready-gate times out. A fake
-# tmux in the same dir does what tmux does with new-session: run the wrapper in -c's
-# directory. Both EXECUTE, so a payload that survived either layer of quoting would run.
+# --- D) _wh_warp_open — the worker command and the tab's pane command ----------------
+# Since task 1304 round 5 the layer creates the worker's tmux session itself:
+# `tmux new-session -d -s <name> -c <cwd> … <wrapper>`, where tmux runs <wrapper> through a
+# shell in <cwd>; the Warp tab's `commands = ["<line>"]` only attaches to that session
+# (`tmux -S <socket> attach-session -t <$N>`). There is no hermetic Warp or tmux, so both
+# seams are stand-ins that EXECUTE: the shared tmux model (tests/dispatch/stubs/tmux) runs
+# the wrapper in -c's directory, and the Warp opener (t_warp_opener) TOML-unescapes
+# commands[0] and runs it with bash. A payload that survived either layer of quoting
+# would run. One sid per form, because a session name is never reused or adopted.
 LIB="$REPO_ROOT/bin/lib/workspace-host.sh"
 WARP_TC="$T_TMP/warp-tc"
-WARP_OPENER="$T_TMP/warpbin"; mkdir -p "$WARP_OPENER"
-# commands[0] of a tab config: tomllib where Python has it, else json.loads of the value
-# (the writer emits only escapes TOML basic strings and JSON share).
-cat > "$WARP_OPENER/tab-command.py" <<'EOF'
-import json, re, sys
-text = open(sys.argv[1], encoding="utf-8").read()
-try:
-    import tomllib
-    print(tomllib.loads(text)["panes"][0]["commands"][0], end="")
-except ModuleNotFoundError:
-    m = re.search(r'^commands = \[(".*")\]$', text, re.M)
-    print(json.loads(m.group(1)) if m else "", end="")
-EOF
-cat > "$WARP_OPENER/open" <<'EOF'
-#!/usr/bin/env bash
-# stand-in for the Warp deeplink handoff: warp://tab_config/<name> → run the config.
-name="${1##*/}"
-toml="$AIGENTRY_WARP_TAB_CONFIG_DIR/$name.toml"
-[ -f "$toml" ] || exit 1
-cp "$toml" "$T133_WARP_KEEP"
-cmd=$(python3 "$(dirname "$0")/tab-command.py" "$toml")
-( PATH="$T133_PROBE_DIR:$PATH"; bash -c "$cmd" >/dev/null 2>&1 || true )
-exit 0
-EOF
-cp "$WARP_OPENER/open" "$WARP_OPENER/xdg-open"
-cat > "$WARP_OPENER/tmux" <<'EOF'
-#!/usr/bin/env bash
-# new-session -A -s NAME -c DIR CMD → run CMD through a shell in DIR, as tmux does.
-[ "${1:-}" = new-session ] || { echo "can't find session: stub" >&2; exit 1; }
-shift; dir=""; cmd=""
-while [ $# -gt 0 ]; do case "$1" in -A) shift;; -s) shift 2;; -c) dir="$2"; shift 2;; *) cmd="$1"; shift;; esac; done
-( cd "$dir" 2>/dev/null || true; PATH="$T133_PROBE_DIR:$PATH"; bash -c "$cmd" >/dev/null 2>&1 || true )
-exit 0
-EOF
-chmod +x "$WARP_OPENER/open" "$WARP_OPENER/xdg-open" "$WARP_OPENER/tmux"
-
+t_stub_tmux
+t_warp_opener
 for form in semi dollar tick quote; do
   eval "cwd=\$payload_$form"
   rm -rf "$WARP_TC"; mkdir -p "$WARP_TC"
-  KEEP="$T_TMP/warp-$form.toml"; : > "$KEEP"
+  : > "$T_TMP/kept-tab-config.toml"
   : > "$T133_TELEPTY_LOG"
   # open-session mkdir -p's the cwd before any adapter runs (see the header); wh_open is
   # driven directly here, so the payload-named directory is made the same way.
@@ -230,17 +196,17 @@ for form in semi dollar tick quote; do
       AIGENTRY_WARP_TAB_CONFIG_DIR="$WARP_TC" \
       AIGENTRY_WARP_SURFACE_DIR="$T_TMP/warp-surf" \
       AIGENTRY_WORKSPACE_HOST=warp \
-      WARP_READY_TIMEOUT_MS=50 WARP_READY_INTERVAL_MS=10 \
-      T133_PROBE_DIR="$PROBE_DIR" T133_WARP_KEEP="$KEEP" \
-      PATH="$WARP_OPENER:$PROBE_DIR:/usr/bin:/bin" \
-      bash -c '. "$1"; wh_open "$2" "$3" "claude --x"' _ "$LIB" t133-warp "$cwd" \
-      >/dev/null 2>&1 || true
-  W=$(python3 "$WARP_OPENER/tab-command.py" "$KEEP" 2>/dev/null || true)
+      WARP_READY_TIMEOUT_MS=500 WARP_READY_INTERVAL_MS=10 \
+      T133_PROBE_DIR="$PROBE_DIR" TMUX_STUB_PROBE="$PROBE_DIR" \
+      PATH="$STUB_BIN:$PROBE_DIR:/usr/bin:/bin" \
+      bash -c '. "$1"; wh_open "$2" "$3" "claude --x"' _ "$LIB" "t133-warp-$form" "$cwd" \
+      >/dev/null 2>&1 </dev/null || true
+  W=$(python3 "$T_TMP/tab-command.py" "$T_TMP/kept-tab-config.toml" 2>/dev/null || true)
   [ -n "$W" ] || fail "D ($form): _wh_warp_open wrote no tab_config command line — the seam did not fire"
-  assert_clean "D ($form, _wh_warp_open tab_config pane command: $W)"
+  assert_clean "D ($form, _wh_warp_open worker + tab pane command: $W)"
   # …and it really ran: the wrapper reached telepty allow, in the hostile cwd taken as a PATH.
-  grep -qF "telepty allow --id t133-warp --auto-restart claude --x pwd=$cwd" "$T133_TELEPTY_LOG" \
-    || fail "D ($form): the pane command did not start telepty allow in the requested cwd — D may be passing by running nothing. log:
+  grep -qF "telepty allow --id t133-warp-$form --auto-restart claude --x pwd=$cwd" "$T133_TELEPTY_LOG" \
+    || fail "D ($form): the worker command did not start telepty allow in the requested cwd — D may be passing by running nothing. log:
 $(cat "$T133_TELEPTY_LOG")"
 done
 

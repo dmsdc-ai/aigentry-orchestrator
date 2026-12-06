@@ -1,6 +1,3 @@
-# task 1304 ADR D5: headless has no host to ask, so alive is INDETERMINATE→alive (0).
-[ "$e2_rc" -eq 0 ] || fail "E: workspace copy alive rc=$e2_rc want 0 (headless INDETERMINATE→alive, ADR D5)"grep -q "platform" "$T_TMP/e.err" && fail "E: the workspace copy could not load lib/platform.sh relative to the door:
-$(cat "$T_TMP/e.err")"
 #!/usr/bin/env bash
 # T104 (#899 pre-tranche-2) — bin/wh-cli.sh is the SAME thing as sourcing
 # bin/lib/workspace-host.sh and calling the function.

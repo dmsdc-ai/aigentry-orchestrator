@@ -46,7 +46,19 @@ function world(): World {
   sh(join(bin, "telepty"), `printf 'telepty %s\\n' "$*" >> "$T1303_LOG"\n[ "$1" = list ] && printf '[]'\n[ "$1" = spawn ] && exit "\${T1303_SPAWN_RC:-0}"\nexit 0\n`);
   // tmux / wezterm recorders: argv recorded, nothing started; status from the env (default 0).
   // Task 1304 D3: a successful `new-window -P -F '#{window_id}'` prints the window id, as tmux does.
-  sh(join(bin, "tmux"), `printf 'tmux %s\\n' "$*" >> "$T1303_LOG"\n[ "$1" = new-window ] && [ "\${T1303_TMUX_RC:-0}" = 0 ] && echo "@1303"\nexit "\${T1303_TMUX_RC:-0}"\n`);
+  // Task 1304 r5: `new-session -P -F <identity format>` and `display-message` answer that format
+  // (socket|pid|start|session|window|pane|marker|attached), and the marker echoes the last
+  // `set-option` value, so the layer's ownership binding can complete against this recorder.
+  sh(join(bin, "tmux"), `printf 'tmux %s\\n' "$*" >> "$T1303_LOG"
+[ "$1" = -S ] && shift 2
+case "$1" in
+  new-window) [ "\${T1303_TMUX_RC:-0}" = 0 ] && echo "@1303" ;;
+  new-session) echo '/tmp/t1303.sock|1|2|$9|@9|%9||0' ;;
+  set-option) for a in "$@"; do m="$a"; done; printf '%s' "$m" > "$T1303_LOG.mark" ;;
+  display-message) printf '/tmp/t1303.sock|1|2|$9|@9|%%9|%s|0\\n' "$(cat "$T1303_LOG.mark" 2>/dev/null)" ;;
+esac
+exit "\${T1303_TMUX_RC:-0}"
+`);
   sh(join(bin, "wezterm"), `printf 'wezterm %s\\n' "$*" >> "$T1303_LOG"\nexit "\${T1303_WEZTERM_RC:-0}"\n`);
   // R2-03: an aterm that always FAILS, first on PATH. open-session.sh appends /opt/homebrew/bin and
   // /usr/local/bin, so without it a host's real aterm could open a real terminal; failing, it sends every

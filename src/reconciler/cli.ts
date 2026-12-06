@@ -1667,7 +1667,9 @@ function main(argv: string[]): void {
   const teleptyIds = sortUniqCsv(sessions.map((s) => (s?.id ? String(s.id) : "")));
   const liveIds = sortUniqCsv(`${teleptyIds},${gcRoot},${keepAlive}`.split(","));
   const protectedRefs = env.CMUX_WORKSPACE_ID || "";
-  const pruneRes = wh(["prune-orphans", liveIds, protectedRefs], { err: "ignore" });
+  // Task 1304 r5 (F08): stderr is inherited, so a prune the layer REFUSED (not proven to be
+  // the session's own surface, or the controller's own) is in this log, not swallowed.
+  const pruneRes = wh(["prune-orphans", liveIds, protectedRefs], { err: "inherit" });
   const pruned = pruneRes.status === 0 ? chomp(pruneRes.stdout) : "0";
 
   // §B status push — one sidebar pill per live telepty session. #1162 G3: only the

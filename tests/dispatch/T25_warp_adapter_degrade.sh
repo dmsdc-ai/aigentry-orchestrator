@@ -3,7 +3,8 @@
 #       _wh_adapter selection (warp force-only / never auto-detected), wh_focus.
 # Verdict 2026-05-30 surface-ownership. Tests source the lib + stub
 # osascript/pgrep/uname/cmux/tmux on PATH or via a curated PATH. NO production edits.
-# task 1304: warp alive/close are answered by tmux (ADR D3), so 1)-3) stub tmux.
+# task 1304: warp alive/close are answered by tmux (ADR D3); round 5: 1)-3) open real
+# recorded sessions against tests/dispatch/stubs/tmux, because the layer proves ownership.
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd -P)"
 source "$HERE/lib.sh"
@@ -61,33 +62,23 @@ EOF
 
 rm_stub() { rm -f "$STUB_BIN/$1"; }
 
-# tmux stub (task 1304 D3: warp alive/close are tmux has-session / kill-session).
-# Sessions are files under TMUX_STATE; TMUX_ANSWER overrides every reply (rc 1) to model
-# a tmux that cannot answer. Records argv so the guard can see what was asked.
-TMUX_STATE="$T_TMP/tmux-state"; mkdir -p "$TMUX_STATE"
-TMUX_LOG="$T_TMP/tmux-calls.log"; : > "$TMUX_LOG"
-make_tmux() {
-  cat > "$STUB_BIN/tmux" <<EOF
-#!/usr/bin/env bash
-printf '%s\n' "tmux \$*" >> "$TMUX_LOG"
-[ -n "\${TMUX_ANSWER:-}" ] && { echo "\$TMUX_ANSWER" >&2; exit 1; }
-t=""; prev=""; for a in "\$@"; do [ "\$prev" = -t ] && t="\$a"; prev="\$a"; done
-t="\${t#=}"; t="\${t%:}"
-case "\$1" in
-  has-session)  [ -e "$TMUX_STATE/\$t" ] && exit 0; echo "can't find session: \$t" >&2; exit 1 ;;
-  kill-session) [ -e "$TMUX_STATE/\$t" ] && { rm -f "$TMUX_STATE/\$t"; exit 0; }; echo "can't find session: \$t" >&2; exit 1 ;;
-esac
-exit 0
-EOF
-  chmod +x "$STUB_BIN/tmux"
+# tmux model (task 1304 r5): tests/dispatch/stubs/tmux. Warp alive/close/read prove the
+# recorded session (socket, server incarnation, ids, @aigentry_attempt) before acting, so
+# the sessions below are OPENED through the layer, exactly as a worker is.
+t_stub_tmux
+t_warp_opener
+export AIGENTRY_WARP_TAB_CONFIG_DIR="$T_TMP/tab_configs"
+open_warp() { # open_warp <sid> — a real warp open against the stubs (fast gate)
+  PATH="$STUB_BIN:/bin:/usr/bin" AIGENTRY_WORKSPACE_HOST=warp WARP_READY_TIMEOUT_MS=500 WARP_READY_INTERVAL_MS=10 \
+    "$BASH_BIN" -c '. "'"$LIB"'"; wh_open "$1" "'"$T_TMP"'" "claude --x"' _ "$1" >/dev/null 2>&1 </dev/null \
+    || fail "could not open warp session $1 against the stubs"
 }
-make_tmux
+has_session() { tmux list-sessions 2>/dev/null | grep -qxF "aigentry-warp-$1"; }
 
 # ===========================================================================
 # 1) §17 graceful degrade — NO osascript + non-macOS uname:
-#    _wh_warp_close / _wh_warp_focus return 0 (no-op + log), never throw.
-#    task 1304: close needs no UI-scripting at all any more (tmux kill-session);
-#    a session tmux says does not exist is "already gone" → 0.
+#    _wh_warp_focus returns 0 (no-op + log), never throws. task 1304 r5: close of a
+#    marker NO record proves is refused (1, nothing killed) — never a blind kill.
 # ===========================================================================
 make_uname "Linux"            # non-macOS
 rm_stub osascript             # ensure NO osascript on the curated PATH
@@ -95,62 +86,50 @@ make_pgrep
 DEGRADE_PATH="$STUB_BIN:/bin:/usr/bin"
 out=$(PATH="$DEGRADE_PATH" AIGENTRY_WARP_SURFACE_DIR="$AIGENTRY_WARP_SURFACE_DIR" \
   "$BASH_BIN" -c '
-    set -e
     . "'"$LIB"'"
     _wh_warp_close "telepty::sid-deg"; echo "close=$?"
     _wh_warp_focus "telepty::sid-deg"; echo "focus=$?"
   ' 2>/dev/null)
-echo "$out" | grep -q '^close=0$' || fail "warp close did not degrade to 0 (non-macOS/no-osascript): $out"
+echo "$out" | grep -q '^close=1$' || fail "warp close of an unrecorded marker was not refused (want 1): $out"
 echo "$out" | grep -q '^focus=0$' || fail "warp focus did not degrade to 0 (non-macOS/no-osascript): $out"
+grep -q 'kill-session' "$TMUX_STUB_STATE/log" 2>/dev/null && fail "an unrecorded marker reached tmux kill-session"
 
 # ===========================================================================
-# 2) _wh_warp_alive INV-17 mass-vanish guard (task 1304: answered by tmux).
-#    (a) tmux cannot answer (permission denied) -> INDETERMINATE -> alive (return 0)
-#    (b) tmux ABSENT (unprobeable)              -> INDETERMINATE -> alive (return 0)
-#    (c) session present                        -> alive (return 0)
-#    (d) tmux: "can't find session"             -> gone  (return 1)
-#    (e) tmux: "no server running"              -> gone  (return 1; the sessions die
-#                                                  with their server)
-# Never returns "gone" on the unprobeable paths (the #486 guard).
+# 2) _wh_warp_alive INV-17 mass-vanish guard (task 1304 r5: the recorded session, proven).
+#    (a) tmux cannot answer (permission denied) -> INDETERMINATE -> alive (0)
+#    (b) tmux ABSENT                            -> INDETERMINATE -> alive (0)
+#    (c) proven present                         -> alive (0)
+#    (d) its session was killed                 -> gone  (1)
+#    (e) server restarted, ids reused, no marker-> INDETERMINATE -> alive (0)
+# Never "gone" on an unprobeable or unproven path (the #486 guard).
 # ===========================================================================
 make_uname "Darwin"
 SID_ALIVE="sid-warp-alive"; MARK_ALIVE="telepty::$SID_ALIVE"
-: > "$TMUX_STATE/aigentry-warp-$SID_ALIVE"
-# (a) tmux answers with something that is not "no such session"
-rc=$(PATH="$STUB_BIN:/bin:/usr/bin" TMUX_ANSWER="error connecting to /tmp/tmux-0/default (Permission denied)" \
-  "$BASH_BIN" -c '. "'"$LIB"'"; _wh_warp_alive "'"$MARK_ALIVE"'"; echo $?' 2>/dev/null)
-[ "$rc" = "0" ] || fail "alive(tmux-unanswerable) returned '$rc', expected 0 (INV-17 INDETERMINATE->alive)"
-
-# (b) tmux absent — unprobeable -> alive. Curated PATH WITHOUT tmux (no /usr/bin).
-rm_stub tmux
-rc=$(PATH="$STUB_BIN" "$BASH_BIN" -c '. "'"$LIB"'"; _wh_warp_alive "'"$MARK_ALIVE"'"; echo $?' 2>/dev/null)
-[ "$rc" = "0" ] || fail "alive(no-tmux) returned '$rc', expected 0 (unprobeable->alive)"
-make_tmux
-
-# (c) session present -> alive
-rc=$(PATH="$STUB_BIN:/bin:/usr/bin" \
-  "$BASH_BIN" -c '. "'"$LIB"'"; _wh_warp_alive "'"$MARK_ALIVE"'"; echo $?' 2>/dev/null)
-[ "$rc" = "0" ] || fail "alive(session present) returned '$rc', expected 0 (alive)"
-grep -qF "has-session -t =aigentry-warp-$SID_ALIVE" "$TMUX_LOG" || fail "alive did not ask tmux for the exact session; log:
-$(cat "$TMUX_LOG")"
-
-# (d) tmux answers no such session -> gone (return 1).
+open_warp "$SID_ALIVE"
+alive_rc() { PATH="${2:-$STUB_BIN:/bin:/usr/bin}" "$BASH_BIN" -c '. "'"$LIB"'"; _wh_warp_alive "'"$1"'"; echo $?' 2>/dev/null; }
+rc=$(TMUX_STUB_ANSWER="error connecting to /tmp/tmux-0/default (Permission denied)" alive_rc "$MARK_ALIVE")
+[ "$rc" = "0" ] || fail "alive(tmux-unanswerable) returned '$rc', expected 0"
+mv "$STUB_BIN/tmux" "$T_TMP/tmux.hidden"
+rc=$(alive_rc "$MARK_ALIVE" "$STUB_BIN")
+mv "$T_TMP/tmux.hidden" "$STUB_BIN/tmux"
+[ "$rc" = "0" ] || fail "alive(no-tmux) returned '$rc', expected 0"
+rc=$(alive_rc "$MARK_ALIVE")
+[ "$rc" = "0" ] || fail "alive(proven present) returned '$rc', expected 0"
+grep -qF "display-message -p -t %" "$TMUX_STUB_STATE/log" || fail "alive did not probe the recorded pane"
 SID_GONE="sid-warp-gone"; MARK_GONE="telepty::$SID_GONE"
-rm -f "$TMUX_STATE/aigentry-warp-$SID_GONE"
-rc=$(PATH="$STUB_BIN:/bin:/usr/bin" \
-  "$BASH_BIN" -c '. "'"$LIB"'"; _wh_warp_alive "'"$MARK_GONE"'"; echo $?' 2>/dev/null)
-[ "$rc" = "1" ] || fail "alive(no such session) returned '$rc', expected 1 (gone)"
-
-# (e) no tmux server on this socket -> gone (return 1).
-rc=$(PATH="$STUB_BIN:/bin:/usr/bin" TMUX_ANSWER="no server running on /tmp/tmux-0/default" \
-  "$BASH_BIN" -c '. "'"$LIB"'"; _wh_warp_alive "'"$MARK_ALIVE"'"; echo $?' 2>/dev/null)
-[ "$rc" = "1" ] || fail "alive(no tmux server) returned '$rc', expected 1 (gone)"
+open_warp "$SID_GONE"
+tmux kill-session -t "=aigentry-warp-$SID_GONE"
+rc=$(alive_rc "$MARK_GONE")
+[ "$rc" = "1" ] || fail "alive(its session killed) returned '$rc', expected 1 (gone)"
+tmux __restart; tmux __adopt aigentry-warp-x; tmux __adopt aigentry-warp-y
+rc=$(alive_rc "$MARK_ALIVE")
+[ "$rc" = "0" ] || fail "alive(restarted server, ids reused) returned '$rc', expected 0 (indeterminate)"
 
 # ===========================================================================
-# 3) No blind destructive op: _wh_warp_close never sends a key or touches a window.
-#    It kills exactly the worker's tmux session and removes what open wrote (tab
-#    config, pre-1304 sentinel). Accessibility is left to focus, which matches the
-#    window title EXACTLY (`telepty::w-1` must never raise `telepty::w-10`).
+# 3) No blind destructive op: _wh_warp_close never sends a key or touches a window. It
+#    kills exactly the PROVEN session and removes what open wrote (tab config, pre-1304
+#    sentinel). Accessibility is left to focus, which matches the window title EXACTLY
+#    (`telepty::w-1` must never raise `telepty::w-10`).
 # ===========================================================================
 make_uname "Darwin"
 cat > "$STUB_BIN/osascript" <<EOF
@@ -160,17 +139,17 @@ cat >> "$OSA_LOG.script" 2>/dev/null || true   # keep the AppleScript text
 exit 1
 EOF
 chmod +x "$STUB_BIN/osascript"
-: > "$OSA_LOG"; : > "$OSA_LOG.script"; : > "$TMUX_LOG"
+: > "$OSA_LOG"; : > "$OSA_LOG.script"
 SID_ORPH="sid-warp-orphan"; MARK_ORPH="telepty::$SID_ORPH"
+open_warp "$SID_ORPH"
 touch "$AIGENTRY_WARP_SURFACE_DIR/$SID_ORPH.live"
-: > "$TMUX_STATE/aigentry-warp-$SID_ORPH"
 rc=$(PATH="$STUB_BIN:/bin:/usr/bin" AIGENTRY_WARP_SURFACE_DIR="$AIGENTRY_WARP_SURFACE_DIR" \
   "$BASH_BIN" -c '. "'"$LIB"'"; _wh_warp_close "'"$MARK_ORPH"'"; echo $?' 2>/dev/null)
-[ "$rc" = "0" ] || fail "warp close returned '$rc', expected 0 (session released)"
-grep -qF "kill-session -t =aigentry-warp-$SID_ORPH" "$TMUX_LOG" || fail "close did not kill the worker's tmux session; log:
-$(cat "$TMUX_LOG")"
-[ -e "$TMUX_STATE/aigentry-warp-$SID_ORPH" ] && fail "close left the worker's tmux session alive"
-[ -s "$OSA_LOG" ] && fail "BLIND DESTRUCTIVE OP: close reached osascript (it must not send keys or raise windows):
+[ "$rc" = "0" ] || fail "warp close returned '$rc', expected 0 (proven session released)"
+grep -qF "kill-session -t \$" "$TMUX_STUB_STATE/log" || fail "close did not kill the proven session by id; log:
+$(cat "$TMUX_STUB_STATE/log")"
+has_session "$SID_ORPH" && fail "close left the worker's tmux session alive"
+[ -s "$OSA_LOG" ] && fail "BLIND DESTRUCTIVE OP: close reached osascript:
 $(cat "$OSA_LOG")"
 [ -f "$AIGENTRY_WARP_SURFACE_DIR/$SID_ORPH.live" ] && fail "close did not remove the sentinel file"
 # focus: one osascript call with the marker as argv, and an EXACT title comparison.

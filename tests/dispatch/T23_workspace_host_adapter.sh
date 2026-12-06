@@ -21,6 +21,7 @@ CMUX_CALLS="$T_TMP/cmux-calls.log"
 cat > "$STUB_BIN/cmux" <<EOF
 #!/usr/bin/env bash
 echo "cmux \$*" >> "$CMUX_CALLS"
+$T_CMUX_TREE_ROUTE
 if [ "\$1" = "--json" ] && [ "\$2" = "list-workspaces" ]; then
   cat "$T_TMP/cmux-workspaces.json"; exit 0
 fi
@@ -49,6 +50,10 @@ printf '{"workspaces":[{"ref":"ws-alive"},{"ref":"ws-other"}]}' > "$T_TMP/cmux-w
 cat > "$STUB_LIST_FILE" <<EOF
 [{"id":"sid-A","healthStatus":"CONNECTED","cmuxWorkspaceId":"ws-alive"}]
 EOF
+
+# task 1304 r6 (F01): wh_close closes only a PROVEN workspace — ws-alive is the recorded
+# workspace of a session (the record wh_open writes, and cmux tree's answer for it).
+t_cmux_seed t23-sid ws-alive
 
 # Source the seam in a subshell so we can call its functions.
 out=$(AIGENTRY_WORKSPACE_HOST=cmux bash -c "

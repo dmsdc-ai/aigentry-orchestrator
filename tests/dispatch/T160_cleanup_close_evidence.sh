@@ -90,6 +90,25 @@ cc_expect_exit "$N_CLI_EXIT" 1 "N10b) CLI PROCESS exit is nonzero (reading B of 
 cc_none "$SECRET" "N11) CLI relays no adapter payload" "$CC_EVID/n-cli.out" "$CC_EVID/n-cli.err"
 cc_assert_cmux_count "close-workspace --workspace ws-m1-n" 1 "N12) CLI issued exactly one close-workspace"
 
+# -- U) task 1304 r6 (F01): the UNPROVEN shape — telepty's row alone, no record, no
+#    surface/owner binding — is refused before any close: rc 1, one labelled line, no
+#    close-workspace, and the CLI does not claim a close.
+cc_reset_logs u-adapter
+cc_list_unproven sid-m1-u ws-m1-u
+cc_fake_cmux <<"ARMS"
+  close-workspace) exit 0;;
+  sidebar-state)   printf "state: active\n"; exit 0;;
+ARMS
+rc=$(cc_run_wh u-adapter close ws-m1-u)
+cc_expect_exit "$rc" 1 "U1) ADAPTER: an unproven workspace is refused (nonzero)"
+cc_has "wh_close_refused=unproven" "U2) ADAPTER labels the refusal" "$CC_EVID/u-adapter.err"
+cc_assert_cmux_count "close-workspace" 0 "U3) ADAPTER sent no close-workspace"
+cc_reset_logs u-cli
+rc=$(cc_run_cleanup u-cli sid-m1-u)
+cc_expect_exit "$rc" 1 "U4) CLI PROCESS exit is nonzero for the refused close"
+cc_none "$CLOSED_LINE" "U5) CLI makes no workspace-host-closed claim" "$CC_EVID/u-cli.out" "$CC_EVID/u-cli.err"
+cc_assert_cmux_count "close-workspace" 0 "U6) CLI sent no close-workspace"
+
 # -- F8) MALFORMED *SUCCESSFUL* PROBE CANNOT PROMOTE THE OUTCOME --------------
 f8_case() {
   local tag="$1" label="$2"; shift 2

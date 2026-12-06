@@ -87,6 +87,12 @@ t_setup() {
   # Tests that exercise the worker guard (T28/T34) set this marker inline per
   # invocation, so clearing the inherited value here is safe and deterministic.
   unset AIGENTRY_WORKER_SESSION
+  # task 1304 r6 (Q2): a guard runs as if OUTSIDE cmux whatever terminal launched the suite —
+  # every CMUX_* the caller's cmux exported (CMUX_WORKSPACE_ID, CMUX_SURFACE_ID,
+  # CMUX_SOCKET_PATH, …) is removed. A guard that means to run "inside cmux" sets them itself.
+  # (`CMUX`, the binary seam, has no underscore and is untouched.)
+  local cmux_var
+  for cmux_var in $(compgen -e | sed -n '/^CMUX_/p'); do unset "$cmux_var"; done
   T_TMP="$setup_tmp"
   export T_TMP
   # A reconciler tick under test runs wh_prune_orphans, whose ONLY ownership gate
@@ -263,6 +269,107 @@ t_current_view_reset_log() {
 # unset by default, so every other guard's bound read keeps serving $STUB_SCREEN_FILE
 # verbatim. It exists for the one thing a single shared file cannot express: history and
 # live viewport holding DIFFERENT text at the same moment, which is exactly T5's premise.
+t_stub_tmux() {
+  # task 1304 r5: the shared tmux model (tests/dispatch/stubs/tmux) — sockets, server
+  # incarnation, $N/@N/%N ids, @aigentry_attempt markers, attach, capture, kill — with a
+  # private state dir. Opt-in; nothing else in this file installs it.
+  export TMUX_STUB_STATE="$T_TMP/tmux-stub"
+  mkdir -p "$TMUX_STUB_STATE"
+  cp "$TEST_LIB_DIR/stubs/tmux" "$STUB_BIN/tmux"
+  chmod +x "$STUB_BIN/tmux"
+}
+
+# t_warp_opener — a Warp deeplink stand-in on $STUB_BIN (open and xdg-open): copies the
+# tab config to $T_TMP/kept-tab-config.toml and, unless T_WARP_OPEN_RUN=0, runs its
+# commands[0] with bash exactly as Warp's shell would. T_WARP_OPEN_FAIL=1 exits 1 first.
+t_warp_opener() {
+  local opener
+  cat > "$T_TMP/tab-command.py" <<'PY'
+import json, re, sys
+text = open(sys.argv[1], encoding="utf-8").read()
+try:
+    import tomllib
+    print(tomllib.loads(text)["panes"][0]["commands"][0], end="")
+except ModuleNotFoundError:
+    m = re.search(r'^commands = \[(".*")\]$', text, re.M)
+    print(json.loads(m.group(1)) if m else "", end="")
+PY
+  for opener in open xdg-open; do
+    cat > "$STUB_BIN/$opener" <<EOF
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >> "$T_TMP/opener-calls.log"
+[ "\${T_WARP_OPEN_FAIL:-0}" = 1 ] && exit 1
+toml="\${AIGENTRY_WARP_TAB_CONFIG_DIR:?}/\${1##*/}.toml"
+[ -f "\$toml" ] || exit 1
+cp "\$toml" "$T_TMP/kept-tab-config.toml"
+[ "\${T_WARP_OPEN_RUN:-1}" = 1 ] || exit 0
+bash -c "\$(python3 "$T_TMP/tab-command.py" "\$toml")" < /dev/null >> "$T_TMP/opener-run.log" 2>&1 || true
+exit 0
+EOF
+    chmod +x "$STUB_BIN/$opener"
+  done
+  : > "$T_TMP/opener-calls.log"
+}
+
+# ── task 1304 r6: cmux ownership-proof fixtures ─────────────────────────────────────────
+# T_CMUX_TREE_ROUTE — one line a guard puts at the top of its own cmux stub so the exact
+# `cmux --json --id-format uuids tree …` shape reaches stubs/cmux-tree and every other verb
+# stays the guard's. In an unquoted heredoc write "$T_CMUX_TREE_ROUTE"; in a quoted one,
+# the text itself.
+T_CMUX_TREE_ROUTE='[ "${1:-}" = --json ] && [ "${4:-}" = tree ] && exec "${STUB_BIN:?}/cmux-tree" "$@"'
+
+# t_cmux_tree — install stubs/cmux-tree (data: $T_TMP/cmux-tree.txt, see the stub).
+t_cmux_tree() {
+  cp "$TEST_LIB_DIR/stubs/cmux-tree" "$STUB_BIN/cmux-tree"
+  chmod +x "$STUB_BIN/cmux-tree"
+  : >> "$T_TMP/cmux-tree.txt"
+}
+
+# t_cmux_tree_line <workspace-id> <surface-id|-> <tty> [ref] — one workspace cmux tree knows.
+t_cmux_tree_line() {
+  t_cmux_tree
+  printf '%s|%s|%s|%s\n' "$1" "$2" "$3" "${4:-}" >> "$T_TMP/cmux-tree.txt"
+}
+
+# t_wh_rec_stem <sid> — the record file stem the layer itself uses for <sid>, from its own
+# _wh_rec_enc (bin/lib/workspace-host.sh): each upper-case letter X is written "=x", so
+# two sids that differ only in case never share a record on a case-insensitive filesystem.
+# A record seeded under any other name is never read by the layer, and the guard would then
+# run silently unseeded; asking the layer keeps the two from drifting. Non-zero, said on
+# stderr, for a sid the layer cannot record.
+t_wh_rec_stem() {
+  env -u WORKSPACE_HOST_SH_LOADED bash -c '. "$1" && _wh_rec_enc "$2"' t_wh_rec_stem "$REPO_ROOT/bin/lib/workspace-host.sh" "$1" \
+    || { echo "t_wh_rec_stem: the layer cannot record sid '$1'" >&2; return 1; }
+}
+
+# t_cmux_seed <sid> <workspace-id> [ref] [gone] — the record wh_open writes for a cmux
+# session since round 6 (handle = <ref> or the id, plus the workspace/surface ids read at
+# open; the surface id is "surf-<workspace-id>"), and — unless the 4th argument is "gone" —
+# the matching cmux tree answer. Re-seeding a sid replaces its record and drops its
+# tombstone. The file is named exactly as the layer names it (t_wh_rec_stem), so a sid
+# with upper-case letters is seeded where the layer reads it.
+t_cmux_seed() {
+  local sid="$1" ws="$2" ref="${3:-}" surf="surf-$2" stem
+  stem=$(t_wh_rec_stem "$sid") || return 1
+  t_cmux_tree
+  mkdir -p "$AIGENTRY_WH_STATE_DIR"
+  rm -f "$AIGENTRY_WH_STATE_DIR/$stem.closed"
+  printf 'v2\nsid=%s\nattempt=seed-%s\nstate=open\nadapter=cmux\nhandle=%s\ncmux_workspace=%s\ncmux_surface=%s\n' \
+    "$sid" "$sid" "${ref:-$ws}" "$ws" "$surf" > "$AIGENTRY_WH_STATE_DIR/$stem.rec"
+  [ "${4:-}" = "gone" ] && return 0
+  grep -qiF "$ws|" "$T_TMP/cmux-tree.txt" || printf '%s|%s|%s|%s\n' "$ws" "$surf" ttys900 "$ref" >> "$T_TMP/cmux-tree.txt"
+}
+
+# t_cmux_owner <pid> <tty> — stubs/ps on PATH as `ps`, answering the layer's
+# `ps -p <pid> -o pid=,tty=,lstart=` for exactly <pid> with <tty> (and refusing everything
+# else). Only for a guard that runs no other ps through PATH.
+t_cmux_owner() {
+  export STUB_PS_PID="$1" STUB_CMUX_TTY="$2" STUB_PS_LOG="$T_TMP/ps.log"
+  : >> "$STUB_PS_LOG"
+  cp "$TEST_LIB_DIR/stubs/ps" "$STUB_BIN/ps"
+  chmod +x "$STUB_BIN/ps"
+}
+
 t_current_screen_file() {
   export STUB_CMUX_SCREEN_FILE="${1:?t_current_screen_file: path required}"
 }

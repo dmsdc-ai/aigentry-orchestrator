@@ -37,6 +37,7 @@ printf '%s' "{\"workspaces\":[{\"ref\":\"$REF\",\"title\":\"$ORPHAN\",\"current_
 # `cmux close-workspace --workspace <ref>` / `cmux sidebar-state --workspace <ref>`.
 cat > "$STUB_BIN/cmux" <<EOF
 #!/usr/bin/env bash
+$T_CMUX_TREE_ROUTE
 if [ "\$1" = "--json" ] && [ "\$2" = "list-workspaces" ]; then
   cat "$WS_JSON"
   exit 0
@@ -48,6 +49,11 @@ case "\$1" in
 esac
 EOF
 chmod +x "$STUB_BIN/cmux"
+
+# task 1304 r6 (F01): the #523 title fallback applies only to a sid whose RECORD names cmux,
+# and the close is proven by that record's workspace/surface ids against cmux tree (the
+# ref resolves to the recorded workspace). Seeded: the record wh_open writes, and the tree.
+t_cmux_seed "$ORPHAN" "f1330001-0000-4000-8000-000000000007" "$REF"
 
 # 1. REAL lookup resolves the ref via the title fallback.
 out=$(AIGENTRY_WORKSPACE_HOST=cmux bash -c "
@@ -67,5 +73,22 @@ AIGENTRY_WORKSPACE_HOST=cmux bash -c "
 grep -qx "$REF" "$CLOSE_CALLS" \
   || fail "wh_close_for_sid did NOT close the orphan ref ($REF). close log:
 $(cat "$CLOSE_CALLS")"
+
+# 3. r6 (F01): an orphan this layer NEVER recorded, titled with its sid, is neither
+#    returned by the lookup nor closed — close-for-sid refuses (1), labelled with the
+#    command an operator runs by hand.
+UNREC="orphan-unrecorded-T33"
+printf '%s' "{\"workspaces\":[{\"ref\":\"workspace:8\",\"title\":\"$UNREC\",\"current_directory\":\"$HOME/.aigentry/role-sandbox/$UNREC\"}]}" > "$WS_JSON"
+: > "$CLOSE_CALLS"
+out=$(AIGENTRY_WORKSPACE_HOST=cmux bash -c "
+  . '$REPO_ROOT/bin/lib/workspace-host.sh'
+  echo \"lookup=\$(_wh_cmux_lookup '$UNREC' '')\"
+  wh_close_for_sid '$UNREC'; echo \"rc=\$?\"
+" 2>"$T_TMP/unrec.err")
+echo "$out" | grep -qx "lookup=" || fail "3: the lookup returned a title match for an unrecorded sid: $out"
+echo "$out" | grep -qx "rc=1" || fail "3: close-for-sid of an unrecorded titled orphan not refused (1): $out"
+[ -s "$CLOSE_CALLS" ] && fail "3: an unrecorded orphan was closed: $(cat "$CLOSE_CALLS")"
+grep -q 'an operator must close it by hand: cmux close-workspace --workspace workspace:8' "$T_TMP/unrec.err" \
+  || fail "3: the refusal does not name the operator's command: $(cat "$T_TMP/unrec.err")"
 
 echo "T33 PASS"

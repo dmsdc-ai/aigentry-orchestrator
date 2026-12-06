@@ -25,7 +25,7 @@
 #       evidence (terminal=tmux) says is not its workspace.
 #
 # Hermetic: cleanup-close-lib.sh's seams (recording cmux, telepty stub, curl, ps and
-# kill fakes; the kill TRIPWIRE stays armed), plus a stub tmux, a stub Warp opener and a
+# kill fakes; the kill TRIPWIRE stays armed), plus the shared tmux model (stubs/tmux), the shared Warp opener and a
 # probe that records the worker's environment. Fixture sids and fixture UUIDs only.
 HERE="$(cd "$(dirname "$0")" && pwd -P)"
 . "$HERE/cleanup-close-lib.sh"
@@ -39,7 +39,9 @@ CTRL_LC=$(printf '%s' "$CTRL" | tr '[:upper:]' '[:lower:]')
 export AIGENTRY_WARP_TAB_CONFIG_DIR="$T_TMP/tab_configs"
 export AIGENTRY_WARP_SURFACE_DIR="$T_TMP/warp-surfaces"
 export WARP_READY_TIMEOUT_MS=3000 WARP_READY_INTERVAL_MS=20
-export TMUX_STUB_STATE="$T_TMP/tmux"; mkdir -p "$TMUX_STUB_STATE/s" "$TMUX_STUB_STATE/w"
+t_stub_tmux      # task 1304 r5: the shared tmux model (ids, markers, attach)
+t_warp_opener    # runs the tab command (attach) like Warp
+SOCK="$TMUX_STUB_STATE/default.sock"
 PROBE_DIR="$T_TMP/probe"; mkdir -p "$PROBE_DIR"
 export TMUX_STUB_PROBE="$PROBE_DIR" PROBE_LOG="$T_TMP/probe.log"
 STATE="$AIGENTRY_WH_STATE_DIR"
@@ -55,58 +57,7 @@ EOF
   chmod +x "$PROBE_DIR/$p"
 done
 
-# ── stub tmux: sessions/windows are files; new-session/new-window RUN their command ──
-cat > "$STUB_BIN/tmux" <<'EOF'
-#!/usr/bin/env bash
-st="${TMUX_STUB_STATE:?}"
-printf '%s\n' "tmux $*" >> "$st/log"
-verb="${1:-}"; [ $# -gt 0 ] && shift
-t=""; prev=""; for a in "$@"; do [ "$prev" = -t ] && t="$a"; prev="$a"; done
-n="${t#=}"; n="${n%:}"
-case "$verb" in
-  new-session)
-    name=""; dir=""; cmd=""
-    while [ $# -gt 0 ]; do case "$1" in -A) shift;; -s) name="$2"; shift 2;; -c) dir="$2"; shift 2;; *) cmd="$1"; shift;; esac; done
-    : > "$st/s/$name"
-    ( cd "$dir" && PATH="$TMUX_STUB_PROBE:$PATH" bash -c "$cmd" ) >> "$st/run.log" 2>&1 || true ;;
-  new-window)
-    cmd=""; for a in "$@"; do cmd="$a"; done
-    i=$(( $(cat "$st/wn" 2>/dev/null || echo 70) + 1 )); echo "$i" > "$st/wn"; : > "$st/w/@$i"
-    ( PATH="$TMUX_STUB_PROBE:$PATH" bash -c "$cmd" ) >> "$st/run.log" 2>&1 || true
-    echo "@$i" ;;
-  has-session)  [ -e "$st/s/$n" ] && exit 0; echo "can't find session: $n" >&2; exit 1 ;;
-  kill-session) [ -e "$st/s/$n" ] && { rm -f "$st/s/$n"; exit 0; }; echo "can't find session: $n" >&2; exit 1 ;;
-  list-sessions) out=$(ls "$st/s"); [ -n "$out" ] || { echo "no server running on /tmp/tmux-stub/default" >&2; exit 1; }; printf '%s\n' "$out" ;;
-  list-windows) ls "$st/w" ;;
-  kill-window) [ -e "$st/w/$n" ] && { rm -f "$st/w/$n"; exit 0; }; echo "can't find window: $n" >&2; exit 1 ;;
-esac
-exit 0
-EOF
-chmod +x "$STUB_BIN/tmux"
 
-# ── the Warp deeplink handoff: run commands[0] of the tab config, as Warp's shell does ─
-TAB_PY="$T_TMP/tab-command.py"
-cat > "$TAB_PY" <<'EOF'
-import json, re, sys
-text = open(sys.argv[1], encoding="utf-8").read()
-try:
-    import tomllib
-    print(tomllib.loads(text)["panes"][0]["commands"][0], end="")
-except ModuleNotFoundError:
-    m = re.search(r'^commands = \[(".*")\]$', text, re.M)
-    print(json.loads(m.group(1)) if m else "", end="")
-EOF
-for opener in open xdg-open; do
-  cat > "$STUB_BIN/$opener" <<EOF
-#!/usr/bin/env bash
-toml="\$AIGENTRY_WARP_TAB_CONFIG_DIR/\${1##*/}.toml"
-[ -f "\$toml" ] || exit 1
-cp "\$toml" "$T_TMP/kept.toml"
-bash -c "\$(python3 "$TAB_PY" "\$toml")" >> "$T_TMP/opener.log" 2>&1 || true
-exit 0
-EOF
-  chmod +x "$STUB_BIN/$opener"
-done
 
 # an executing telepty for the daemon arm only: `spawn … -- argv` runs argv, rest → stub
 EXEC_DIR="$T_TMP/execbin"; mkdir -p "$EXEC_DIR"
@@ -144,14 +95,15 @@ cc_expect_exit "$?" 0 "P1 warp open with the controller's markers in the environ
 cc_has "RUN telepty allow --id t1304-s1" "P1 warp: the worker command really ran inside the pane" "$PROBE_LOG"
 if probe_has "$LEAK"; then cc_not_ok "P1 warp: the worker does not see CMUX_*/TELEPTY_SESSION_ID/ATERM_IPC_SOCKET" "$(cat "$PROBE_LOG")"
 else cc_ok "P1 warp: the worker does not see CMUX_*/TELEPTY_SESSION_ID/ATERM_IPC_SOCKET"; fi
-cc_has 'sed -n \"s/^\\(CMUX_[A-Za-z0-9_]*\\)=' \
-  "P1 warp: the scrub is IN the tab config's pane command (beats a stale tmux server env)" "$T_TMP/kept.toml"
+cc_has 'sed -n "s/^\(CMUX_[A-Za-z0-9_]*\)=' \
+  "P1 warp: the scrub is IN the worker command the layer hands tmux (runs inside the pane, beats a stale server env)" "$TMUX_STUB_STATE/log"
 # r4: the controller's TERM_PROGRAM (ghostty) is not tmux's own value, so it is removed
 if probe_has 'TERM_PROGRAM|TERM_PROGRAM_VERSION'; then cc_not_ok "R4-1 warp: a TERM_PROGRAM that is not tmux's own does not reach the worker" "$(cat "$PROBE_LOG")"
 else cc_ok "R4-1 warp: a TERM_PROGRAM that is not tmux's own does not reach the worker"; fi
 
 : > "$PROBE_LOG"
-env "${AMBIENT[@]}" TMUX=/tmp/t1304-fake-tmux,1,0 AIGENTRY_WORKSPACE_HOST=tmux "$CC_BASH_BIN" "$CC_WH_CLI" open t1304-s2 "$T_TMP" "claude --x" \
+tmux new-session -d -s ctl >/dev/null   # the controller's own tmux server for the tmux legs
+env "${AMBIENT[@]}" TMUX="$SOCK,1,0" AIGENTRY_WORKSPACE_HOST=tmux "$CC_BASH_BIN" "$CC_WH_CLI" open t1304-s2 "$T_TMP" "claude --x" \
   > "$CC_EVID/p1-tmux.out" 2> "$CC_EVID/p1-tmux.err"
 cc_expect_exit "$?" 0 "P1 tmux open with the controller's markers in the environment"
 cc_has "RUN telepty allow --id t1304-s2" "P1 tmux: the window command really ran" "$PROBE_LOG"
@@ -163,7 +115,7 @@ if probe_has 'TERM_PROGRAM'; then cc_not_ok "R4-1 tmux: the controller's TERM_PR
 else cc_ok "R4-1 tmux: the controller's TERM_PROGRAM (ghostty) is removed"; fi
 # …and tmux's own value (what a real tmux pane carries) is kept
 : > "$PROBE_LOG"
-env "${AMBIENT[@]}" TERM_PROGRAM=tmux TERM_PROGRAM_VERSION=3.5 TMUX=/tmp/t1304-fake-tmux,1,0 AIGENTRY_WORKSPACE_HOST=tmux \
+env "${AMBIENT[@]}" TERM_PROGRAM=tmux TERM_PROGRAM_VERSION=3.5 TMUX="$SOCK,1,0" AIGENTRY_WORKSPACE_HOST=tmux \
   "$CC_BASH_BIN" "$CC_WH_CLI" open t1304-s2b "$T_TMP" "claude --x" > /dev/null 2> "$CC_EVID/p1-tmux-own.err"
 cc_has "RUN telepty allow --id t1304-s2b" "R4-1 tmux (own TERM_PROGRAM): the window command ran" "$PROBE_LOG"
 if probe_has 'TERM_PROGRAM' && probe_has 'TERM_PROGRAM_VERSION'; then cc_ok "R4-1 tmux: tmux's own TERM_PROGRAM/_VERSION are kept"
@@ -192,10 +144,27 @@ n=$(grep -c 'wh_close_refused=own-surface' "$CC_EVID/p2-close.err" | tr -d ' ')
 [ "$n" = 1 ] && cc_ok "P2 close: exactly one labelled refusal line" \
   || cc_not_ok "P2 close: exactly one labelled refusal line" "$(cat "$CC_EVID/p2-close.err")"
 cc_reset_logs P2-control
+# task 1304 r6: workspace:42 is resolved with cmux tree (Q2) and is the RECORDED workspace of
+# a session (F01) — the proof a close now needs, seeded.
+t_cmux_seed t1304-other "F1304042-0000-4000-8000-000000000042" "workspace:42"
 env CMUX_WORKSPACE_ID="$CTRL" AIGENTRY_WORKSPACE_HOST=cmux "$CC_BASH_BIN" "$CC_WH_CLI" close "workspace:42" \
   > /dev/null 2> "$CC_EVID/p2-control.err"
 cc_expect_exit "$?" 0 "P2 control: another workspace still closes"
 cc_assert_cmux_count "close-workspace --workspace workspace:42" 1 "P2 control: that close reached cmux"
+
+# r6 (Q2): a REF is compared with the caller's workspace only after cmux tree resolves it.
+cc_reset_logs P2-ref-own
+t_cmux_tree_line "$CTRL" "7879253D-0000-4000-8000-00000000C0DE" ttys011 "workspace:43"
+env CMUX_WORKSPACE_ID="$CTRL" AIGENTRY_WORKSPACE_HOST=cmux "$CC_BASH_BIN" "$CC_WH_CLI" close "workspace:43" \
+  > /dev/null 2> "$CC_EVID/p2-ref-own.err"
+cc_expect_exit "$?" 4 "Q2: a ref that resolves to the caller's own workspace is refused as own surface"
+cc_assert_cmux_count "close-workspace" 0 "Q2 own ref: no close-workspace"
+cc_reset_logs P2-ref-unresolved
+env CMUX_WORKSPACE_ID="$CTRL" AIGENTRY_WORKSPACE_HOST=cmux "$CC_BASH_BIN" "$CC_WH_CLI" close "workspace:404" \
+  > /dev/null 2> "$CC_EVID/p2-ref-unresolved.err"
+cc_expect_exit "$?" 1 "Q2: a ref cmux cannot resolve is refused while CMUX_WORKSPACE_ID is set"
+cc_has "wh_close_refused=unresolved" "Q2: the unresolved refusal is labelled" "$CC_EVID/p2-ref-unresolved.err"
+cc_assert_cmux_count "close-workspace" 0 "Q2 unresolved ref: no close-workspace"
 
 cc_reset_logs P2-cfs
 printf '[{"id":"t1304-own","command":"claude","healthStatus":"CONNECTED","cmuxWorkspaceId":"%s"}]' "$CTRL" > "$FAKE_LIST_FILE"

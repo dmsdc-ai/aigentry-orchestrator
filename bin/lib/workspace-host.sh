@@ -144,35 +144,214 @@ _wh_foreign_env_scrub() {
   printf '%s' "/bin/sh -c 'for v in \$(env | sed -n \"s/^\\(CMUX_[A-Za-z0-9_]*\\)=.*/\\1/p\"); do unset \"\$v\"; done; unset $drop; [ \"\${TERM_PROGRAM:-}\" = \"$own\" ] && [ -n \"$own\" ] || unset TERM_PROGRAM TERM_PROGRAM_VERSION; exec \"\$@\"' sh"
 }
 
-# _wh_refuse_own_surface <adapter> <host_id> — task 1304 round 3: 0, plus ONE labelled
-# line, when <host_id> is the surface THIS process runs in, so the caller must not close
-# it (the close verbs then answer 4 and close nothing). "Own" is knowable for:
-#   cmux — the caller's CMUX_WORKSPACE_ID (a UUID; compared case-insensitively). A
-#          `workspace:N` ref cannot be compared with it, so a ref is never refused here.
-#   tmux — the window of the caller's TMUX_PANE.
-#   warp — the warp tmux session the caller's TMUX_PANE is in.
-# 1 means "not this process's surface, or not knowable": the close proceeds as before.
+# _wh_refuse_own_surface cmux <host_id> — task 1304 round 3: 0, plus ONE labelled line,
+# when <host_id> is the cmux workspace THIS process runs in (the caller's
+# CMUX_WORKSPACE_ID, a UUID, compared case-insensitively), so the close must not happen
+# (the close verbs then answer 4). r6 (F01, Q2): a handle that is not a UUID (a
+# `workspace:N` ref) is first resolved to its workspace id with `cmux tree`; when that
+# fails the answer is 2 (the caller refuses: rc 1, one labelled line), never "not mine".
+# tmux and warp prove their own target in _wh_tmux_release (round 5).
 _wh_refuse_own_surface() {
-  local adapter="$1" handle="${2:-}" mine="" name
+  local adapter="$1" handle="${2:-}" mine="" canon
   [ -n "$handle" ] || return 1
   case "$adapter" in
     cmux)
       mine="${CMUX_WORKSPACE_ID:-}"
       [ -n "$mine" ] || return 1
-      [ "$(printf '%s' "$handle" | LC_ALL=C tr '[:upper:]' '[:lower:]')" = "$(printf '%s' "$mine" | LC_ALL=C tr '[:upper:]' '[:lower:]')" ] || return 1 ;;
-    tmux|warp)
-      [ -n "${TMUX_PANE:-}" ] && command -v tmux >/dev/null 2>&1 || return 1
-      if [ "$adapter" = "tmux" ]; then
-        mine=$(tmux display-message -p -t "$TMUX_PANE" '#{window_id}' 2>/dev/null) || return 1
-      else
-        name=$(tmux display-message -p -t "$TMUX_PANE" '#{session_name}' 2>/dev/null) || return 1
-        case "$name" in "$_WH_WARP_TMUX_PREFIX"?*) mine="telepty::$(_wh_warp_tmux_sid "$name")" ;; *) return 1 ;; esac
+      canon="$handle"
+      if ! _wh_is_uuid "$handle"; then
+        _wh_cmux_tree_probe "$handle" "" ""
+        if [ "$_WH_CX_STATE" != "present" ]; then
+          _wh_log "close REFUSED: $handle could not be resolved to a cmux workspace id (cmux tree: $_WH_CX_STATE), so it cannot be told apart from the workspace this process runs in — nothing was closed (wh_close_refused=unresolved wh_close_category=close-refused)"
+          return 2
+        fi
+        canon="$_WH_CX_WS"
       fi
-      [ -n "$mine" ] && [ "$handle" = "$mine" ] || return 1 ;;
+      [ "$(_wh_lc "$canon")" = "$(_wh_lc "$mine")" ] || return 1 ;;
     *) return 1 ;;
   esac
   _wh_log "close REFUSED: $handle is the surface this process runs in (adapter=$adapter) — nothing was closed (wh_close_refused=own-surface wh_close_category=close-refused)"
   return 0
+}
+
+# ── task 1304 r6 (F01): cmux ownership proof ───────────────────────────────────────────
+# A cmux workspace is closed (close, prune) only with positive proof that it is this
+# session's, from one of two sources, never a weaker one:
+#   (a) the RECORD wh_open wrote, holding the workspace and surface ids `cmux tree`
+#       answered at open (cmux_workspace=, cmux_surface=): the handle must resolve to
+#       that workspace and the surface must still be inside it;
+#   (b) without such a record, telepty's (cmuxWorkspaceId, cmuxSurfaceId) pair for the
+#       session: `cmux tree` must show that surface inside that workspace AND the
+#       surface's tty must equal the tty of the row's ownerPid.
+# Anything else — the call unreadable, the surface absent, the tty different, the owner
+# gone, no record and no row — refuses: rc 1, one labelled line, nothing closed.
+# Measured on cmux 0.64.25 (task 1304 round 6): `cmux --json --id-format uuids tree
+# --workspace <uuid|workspace:N>` accepts both forms; the QUERIED workspace is the entry
+# under windows[].workspaces[] (top-level active/caller describe the CALLER and are never
+# read); surfaces carry id, type and tty ("ttys011", no /dev/). A bogus ref answers
+# `Error: invalid_params: Missing or invalid workspace_id` with rc 1.
+_WH_CMUX_TREE_GONE='Error: invalid_params: Missing or invalid workspace_id'
+
+_wh_lc() { printf '%s' "${1:-}" | LC_ALL=C tr '[:upper:]' '[:lower:]'; }
+_wh_is_uuid() {
+  case "${1:-}" in
+    [0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f]-[0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f]-[0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f]-[0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f]-[0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f]) return 0 ;;
+  esac
+  return 1
+}
+
+# _wh_cmux_tree_probe <handle> <want_workspace|""> <want_surface|""> [cmux-bin] — ONE tree
+# call for <handle>; runs in the caller's shell and sets
+#   _WH_CX_STATE  present  — the queried workspace is <want_workspace> (when given) and
+#                            holds <want_surface> as a terminal (when given)
+#                 gone     — cmux answered the measured invalid-workspace text
+#                 absent   — the workspace answers but <want_surface> is not inside it
+#                 mismatch — the handle resolves to a different workspace
+#                 unreadable — anything else (no cmux, other error, malformed, ambiguous)
+#   _WH_CX_WS     the queried workspace's id as cmux reports it
+#   _WH_CX_SURFACE the one terminal surface's id when <want_surface> is "" and the
+#                 workspace holds exactly one terminal surface (open's capture)
+#   _WH_CX_TTY    that surface's tty, without /dev/
+_wh_cmux_tree_probe() {
+  local handle="$1" want_ws="${2:-}" want_surf="${3:-}" bin="${4:-cmux}" out rc=0 rows tag val rest
+  _WH_CX_STATE=unreadable; _WH_CX_WS=""; _WH_CX_SURFACE=""; _WH_CX_TTY=""
+  command -v "$bin" >/dev/null 2>&1 || return 0
+  out=$("$bin" --json --id-format uuids tree --workspace "$handle" 2>&1) || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    [ "$out" = "$_WH_CMUX_TREE_GONE" ] && _WH_CX_STATE=gone
+    return 0
+  fi
+  rows=$(printf '%s' "$out" | jq -r --arg s "$(_wh_lc "$want_surf")" '
+    [.windows[]?.workspaces[]?] as $w
+    | if ($w | length) != 1 then "n\t\($w | length)"
+      else
+        $w[0] as $ws
+        | "w\t\(($ws.id // "") | tostring)",
+          ([$ws.panes[]?.surfaces[]? | select(.type == "terminal")] as $t
+           | if $s == "" then
+               (if ($t | length) == 1 then "s\t\(($t[0].id // "") | tostring)\t\(($t[0].tty // "") | tostring)" else "x\t\($t | length)" end)
+             else
+               ([$t[] | select(((.id // "") | tostring | ascii_downcase) == $s)] as $m
+                | if ($m | length) == 1 then "s\t\(($m[0].id // "") | tostring)\t\(($m[0].tty // "") | tostring)" else "x\t\($m | length)" end)
+             end)
+      end' 2>/dev/null) || return 0
+  while IFS=$'\t' read -r tag val rest; do
+    case "$tag" in
+      n) return 0 ;;
+      w) _WH_CX_WS="$val" ;;
+      s) _WH_CX_SURFACE="$val"; _WH_CX_TTY="${rest#/dev/}" ;;
+    esac
+  done <<EOF
+$rows
+EOF
+  case "$_WH_CX_WS" in ''|*[!A-Za-z0-9:-]*) _WH_CX_WS=""; return 0 ;; esac
+  if [ -n "$want_ws" ] && [ "$(_wh_lc "$_WH_CX_WS")" != "$(_wh_lc "$want_ws")" ]; then
+    _WH_CX_STATE=mismatch; return 0
+  fi
+  case "$_WH_CX_SURFACE" in ''|*[!A-Za-z0-9:-]*) _WH_CX_SURFACE=""; _WH_CX_TTY="" ;; esac
+  case "$_WH_CX_TTY" in *[!A-Za-z0-9/]*) _WH_CX_TTY="" ;; esac
+  if [ -z "$want_surf" ] && [ -z "$want_ws" ]; then _WH_CX_STATE=present; return 0; fi
+  [ -n "$_WH_CX_SURFACE" ] || { _WH_CX_STATE=absent; return 0; }
+  _WH_CX_STATE=present
+}
+
+# _wh_owner_tty <pid> — the controlling tty of <pid> (no /dev/), from the same
+# `ps -p <pid> -o pid=,tty=,lstart=` bin/current_screen.py reads; non-zero when the
+# process is gone or has no tty.
+_wh_owner_tty() {
+  local pid="${1:-}" out p t rest
+  case "$pid" in ''|*[!0-9]*) return 1 ;; esac
+  [ "$pid" -gt 1 ] || return 1
+  out=$(ps -p "$pid" -o pid=,tty=,lstart= 2>/dev/null) || return 1
+  read -r p t rest <<EOF
+$out
+EOF
+  [ "$p" = "$pid" ] || return 1
+  t="${t#/dev/}"
+  case "$t" in tty?*|pts/[0-9]*) ;; *) return 1 ;; esac
+  case "$t" in *[!A-Za-z0-9/]*) return 1 ;; esac
+  printf '%s' "$t"
+}
+
+# _wh_cmux_record_for_handle <handle> — load THE cmux record (live or tombstone) whose
+# handle or recorded workspace id is <handle> (case-insensitive). Exactly one, else none.
+_wh_cmux_record_for_handle() {
+  local h f hit="" n=0
+  h=$(_wh_lc "${1:-}")
+  [ -n "$h" ] || return 1
+  for f in "$(_wh_state_dir)"/*.rec "$(_wh_state_dir)"/*.closed; do
+    [ -e "$f" ] || continue
+    _wh_record_read "$f" || continue
+    [ "$_WH_REC_ADAPTER" = "cmux" ] || continue
+    [ "$(_wh_lc "$_WH_REC_HANDLE")" = "$h" ] || { [ -n "$_WH_REC_CMUX_WS" ] && [ "$(_wh_lc "$_WH_REC_CMUX_WS")" = "$h" ]; } || continue
+    n=$((n + 1)); hit="$f"
+  done
+  _wh_record_clear
+  [ "$n" -eq 1 ] || return 1
+  _wh_record_read "$hit"
+}
+
+# _wh_cmux_prove <handle> — may this layer close <handle>? Uses _WH_CTX_SID (the sid in
+# hand, from close-for-sid/prune) and _WH_CTX_INFO (its telepty row, when the caller has
+# it). Sets _WH_CP_STATE=proven|gone|refused and _WH_CP_WHY (for the refusal line).
+_wh_cmux_prove() {
+  local handle="$1" sid="${_WH_CTX_SID:-}" info="${_WH_CTX_INFO:-}" ws surf owner otty fields
+  _WH_CP_STATE=refused; _WH_CP_WHY=""
+  if [ -n "$sid" ]; then _wh_record_load_sid "$sid" || _wh_record_clear
+  else _wh_cmux_record_for_handle "$handle" || _wh_record_clear; fi
+  [ -n "$sid" ] || sid="$_WH_REC_SID"
+  if [ -n "$_WH_REC_ADAPTER" ] && [ "$_WH_REC_ADAPTER" != "cmux" ]; then
+    _WH_CP_WHY="the record of ${sid:-this session} names adapter=$_WH_REC_ADAPTER"; return 0
+  fi
+  # (a) the record's own identity decides
+  if [ -n "$_WH_REC_CMUX_WS" ] && [ -n "$_WH_REC_CMUX_SURFACE" ]; then
+    _wh_cmux_tree_probe "$handle" "$_WH_REC_CMUX_WS" "$_WH_REC_CMUX_SURFACE"
+    case "$_WH_CX_STATE" in
+      present) _WH_CP_STATE=proven ;;
+      gone)
+        if [ "$(_wh_lc "$handle")" = "$(_wh_lc "$_WH_REC_CMUX_WS")" ] || [ "$handle" = "$_WH_REC_HANDLE" ]; then
+          _WH_CP_STATE=gone
+        else
+          _WH_CP_WHY="$handle names no workspace and is not the one recorded for $sid"
+        fi ;;
+      absent) _WH_CP_WHY="the surface recorded for $sid is no longer inside $handle" ;;
+      mismatch) _WH_CP_WHY="$handle is not the workspace recorded for $sid" ;;
+      *) _WH_CP_WHY="cmux tree gave no readable answer for $handle" ;;
+    esac
+    return 0
+  fi
+  # (b) no record identity: telepty's binding, verified against cmux and the owner's tty
+  if [ -z "$info" ]; then
+    if [ -n "$sid" ]; then
+      info=$(telepty list --json 2>/dev/null | jq -c --arg sid "$sid" '[.[] | select(.id == $sid)] | if length == 1 then .[0] else empty end' 2>/dev/null)
+    else
+      info=$(telepty list --json 2>/dev/null | jq -c --arg h "$(_wh_lc "$handle")" '[.[] | select((.cmuxWorkspaceId | type) == "string" and (.cmuxWorkspaceId | ascii_downcase) == $h)] | if length == 1 then .[0] else empty end' 2>/dev/null)
+    fi
+  fi
+  local why_rec="no record of this layer"
+  [ -n "$_WH_REC_ADAPTER" ] && why_rec="the record of $sid holds no cmux identity"
+  fields=$(printf '%s' "$info" | jq -r 'select((.cmuxWorkspaceId | type) == "string" and (.cmuxSurfaceId | type) == "string" and (.ownerPid | type) == "number") | [.cmuxWorkspaceId, .cmuxSurfaceId, (.ownerPid | tostring)] | @tsv' 2>/dev/null)
+  IFS=$'\t' read -r ws surf owner <<EOF
+$fields
+EOF
+  if [ -z "$ws" ] || [ -z "$surf" ] || [ -z "$owner" ]; then
+    _WH_CP_WHY="$why_rec and no complete telepty binding (cmuxWorkspaceId, cmuxSurfaceId, ownerPid) for ${sid:-$handle} — an operator must close it by hand: cmux close-workspace --workspace $handle"
+    return 0
+  fi
+  _wh_cmux_tree_probe "$handle" "$ws" "$surf"
+  case "$_WH_CX_STATE" in
+    present) ;;
+    absent) _WH_CP_WHY="$why_rec; telepty's surface is not inside $handle"; return 0 ;;
+    mismatch) _WH_CP_WHY="$why_rec; $handle is not telepty's workspace for ${sid:-it}"; return 0 ;;
+    *) _WH_CP_WHY="$why_rec; cmux tree gave no usable answer for $handle ($_WH_CX_STATE)"; return 0 ;;
+  esac
+  if ! otty=$(_wh_owner_tty "$owner"); then
+    _WH_CP_WHY="$why_rec; the owner process $owner is gone or has no tty"; return 0
+  fi
+  if [ -z "$_WH_CX_TTY" ] || [ "$otty" != "$_WH_CX_TTY" ]; then
+    _WH_CP_WHY="$why_rec; the surface's tty (${_WH_CX_TTY:-none}) is not the owner's ($otty)"; return 0
+  fi
+  _WH_CP_STATE=proven
 }
 
 # -----------------------------------------------------------------------------
@@ -184,8 +363,19 @@ _wh_cmux_lookup() {
     info=$(telepty list --json 2>/dev/null | jq -c --arg sid "$sid" '.[] | select(.id == $sid)' 2>/dev/null | head -1)
   fi
   if [ -z "$info" ]; then
-    # FALLBACK: telepty has no record (orphan) → resolve by cmux title == sid so a
-    # manual `wh_close_for_sid` still closes a deregistered worker's surface (#523).
+    # r5 (F01): a sid whose own layer record/tombstone names another host gets no cmux
+    # workspace at all — a workspace titled with it is no evidence of ownership.
+    if ! _wh_record_load_sid "$sid"; then
+      # r6 (F01, Q1-B): no record → no title match either. A deregistered worker this
+      # layer never recorded is not closed by it (wh_close_for_sid says so, labelled).
+      return 0
+    fi
+    if [ "$_WH_REC_ADAPTER" != "cmux" ]; then
+      _wh_log "cmux lookup: $sid is hosted outside cmux (record adapter=$_WH_REC_ADAPTER) — no cmux workspace is returned for it (no title match)"
+      return 0
+    fi
+    # FALLBACK (#523), only for a sid whose record names cmux: telepty has no row
+    # (orphan) → resolve by cmux title == sid. The close still proves it (_wh_cmux_prove).
     _wh_cmux_list_titles | awk -F'\t' -v s="$sid" '$2==s {print $1; exit}'
     return 0
   fi
@@ -194,30 +384,41 @@ _wh_cmux_lookup() {
   # 2026-11-23: backend=cmux, terminal=tmux, cmuxWorkspaceId = the controller's). When
   # the session's own evidence says another host — its layer record/tombstone names a
   # non-cmux adapter, or telepty itself reports terminal/termProgram tmux — that id is
-  # NOT this session's workspace and is not returned. Only a workspace TITLED with this
-  # sid (the #523 fallback, the title cmux opens are renamed to) may still be returned.
+  # NOT this session's workspace and is not returned, and no title match replaces it.
   local elsewhere=""
-  if _wh_safe_sid "$sid" && { _wh_record_read "$(_wh_state_dir)/$sid.rec" \
-       || _wh_record_read "$(_wh_state_dir)/$sid.closed"; } && [ "$_WH_REC_ADAPTER" != "cmux" ]; then
+  if _wh_record_load_sid "$sid" && [ "$_WH_REC_ADAPTER" != "cmux" ]; then
     elsewhere="record adapter=$_WH_REC_ADAPTER"
   elif [ "$(echo "$info" | jq -r 'if (.terminal == "tmux" or .termProgram == "tmux") then "tmux" else empty end' 2>/dev/null)" = "tmux" ]; then
     elsewhere="telepty terminal=tmux"
   fi
   if [ -n "$elsewhere" ]; then
-    _wh_log "cmux lookup: $sid is hosted outside cmux ($elsewhere) — its telepty cmuxWorkspaceId is not used; only a workspace titled $sid may be returned"
-    _wh_cmux_list_titles | awk -F'\t' -v s="$sid" '$2==s {print $1; exit}'
+    # r5 (F01): and NO title fallback either — a workspace titled with the sid is no
+    # evidence that it belongs to a session whose own evidence names another host.
+    _wh_log "cmux lookup: $sid is hosted outside cmux ($elsewhere) — no cmux workspace is returned for it (neither telepty's cmuxWorkspaceId nor a title match)"
     return 0
   fi
   echo "$info" | jq -r '.cmuxWorkspaceId // empty' 2>/dev/null || true
 }
 
 _wh_cmux_close() {
-  local host_id="$1" out fcat
+  local host_id="$1" out fcat own=0
   [ -z "$host_id" ] && return 0
-  _wh_refuse_own_surface cmux "$host_id" && return 4 # task 1304 r3: never the caller's own workspace
+  _wh_refuse_own_surface cmux "$host_id" || own=$? # task 1304 r3: never the caller's own workspace
+  case "$own" in 0) return 4 ;; 2) return 1 ;; esac # r6 (Q2): an unresolvable ref is refused
   if ! command -v cmux >/dev/null 2>&1; then
     return 0 # cmux not installed — treat as already-gone (no-op)
   fi
+  # task 1304 r6 (F01): only a workspace PROVEN to be this session's is closed.
+  _wh_cmux_prove "$host_id"
+  case "$_WH_CP_STATE" in
+    proven) ;;
+    gone)
+      _wh_log "close: $host_id no longer exists (cmux tree answered that the workspace is invalid) — nothing to close"
+      return 0 ;;
+    *)
+      _wh_log "close REFUSED: $host_id is not proven to be this session's cmux workspace — $_WH_CP_WHY; nothing was closed (wh_close_refused=unproven wh_close_category=close-refused)"
+      return 1 ;;
+  esac
   # #1162: the attempt's own output is captured to CLASSIFY it, never to republish
   # it. Still exactly one close call and one re-probe.
   if out=$(cmux close-workspace --workspace "$host_id" 2>&1); then
@@ -431,7 +632,11 @@ _wh_cmux_prune_orphans() {
         new_ledger=$(printf '%s' "$new_ledger" | jq --arg r "$ref" --arg t "$now" '.[$r]=$t')
         continue
       fi
-      if _wh_cmux_close "$ref"; then
+      # task 1304 r6 (F01): the title names the sid whose record/binding must PROVE the
+      # workspace; a workspace nothing proves is refused (labelled) and kept on the ledger.
+      local prc=0
+      _WH_CTX_SID="$title"; _wh_cmux_close "$ref" || prc=$?; _WH_CTX_SID=""
+      if [ "$prc" -eq 0 ]; then
         _wh_log "PRUNE closed ref=$ref title=$title"
         closed=$((closed + 1))
         # successfully closed → drop from ledger (do NOT carry forward).
@@ -693,6 +898,18 @@ _wh_cmux_open() {
     "$CMUX_BIN" close-workspace --workspace "$ref" >/dev/null 2>&1 || true
     return 3
   fi
+  # task 1304 r6 (F01, Q3): record the workspace's identity — its id and its one terminal
+  # surface's id, as `cmux tree` answers for the ref just created — so later closes can
+  # prove it. Unreadable: the open still succeeds, said once on stderr; the record then has
+  # no cmux identity and close/prune need telepty's verified binding instead.
+  if [ -n "${_WH_IDENT_FILE:-}" ]; then
+    _wh_cmux_tree_probe "$ref" "" "" "$CMUX_BIN"
+    if [ "$_WH_CX_STATE" = "present" ] && [ -n "$_WH_CX_SURFACE" ]; then
+      printf 'cmux_workspace=%s\ncmux_surface=%s\n' "$_WH_CX_WS" "$_WH_CX_SURFACE" >> "$_WH_IDENT_FILE"
+    else
+      echo "WARN open: the workspace and surface ids of $ref could not be read from cmux tree ($_WH_CX_STATE) — $sid is recorded WITHOUT cmux identity, so close and prune will need telepty's verified binding (workspace, surface, owner tty) and refuse without it" >&2
+    fi
+  fi
   echo "$ref"
 }
 
@@ -701,28 +918,27 @@ _wh_cmux_open() {
 # -----------------------------------------------------------------------------
 # Warp exposes NO desktop CLI, AppleScript dictionary or IPC: its URI scheme can open a
 # tab (warp://tab_config/<file stem>, in the active window) and nothing else. So a Warp
-# worker runs inside its OWN tmux session and the Warp tab only attaches to it — the tab
-# config's single command is `tmux new-session -A -s <name> -c <cwd> <worker wrapper>`,
-# which creates the session and attaches in one step, with no typed input. tmux then gives
-# every primitive Warp lacks, on macOS and Linux alike, without Accessibility permission:
+# worker runs inside its OWN tmux session and the Warp tab only attaches to it. Since
+# task 1304 round 5 the LAYER creates that session (detached, by exact name, so an
+# existing name is refused and never adopted), marks it with the open's attempt id
+# (session option @aigentry_attempt) and records its identity (socket, server pid+start,
+# session/window/pane ids); the tab's single command is
+#   exec '<abs tmux>' -S '<socket>' attach-session -t '<$N>'
+# — one line, no typed input. Every later verb proves the object first (_wh_tmux_probe):
 #   - host_id   == the marker "telepty::<sid>" (also the tab title, used by focus only).
-#   - tmux name == "aigentry-warp-<sid>" with '.' spelled %2E (tmux forbids '.' and ':'
-#                  in session names; a recordable sid never contains ':' or '%', so the
-#                  mapping is exactly reversible — _wh_warp_tmux_sid).
-#   - ready     == the tmux session exists (tmux has-session).
-#   - alive     == tmux has-session; a probe tmux cannot answer stays INDETERMINATE→alive
-#                  (INV-17, as cmux does). Only tmux's own "no such session / no server"
-#                  answer says gone.
-#   - close     == tmux kill-session, then the tab config and the pre-1304 sentinel are
-#                  removed and the record becomes a tombstone (task 1304 r3). Measured on
-#                  the Mac: Warp closes the tab when its `exec tmux` client exits, but the
-#                  worker's `telepty allow` process can outlive the session and telepty
-#                  keeps it CONNECTED. Ending that process and the registry entry is
-#                  session-cleanup's job (parent kill with its #606 self/ancestor guard,
-#                  then DELETE), not close's: close releases the SURFACE only, for every
-#                  adapter, exactly as cmux close does.
-#   - list/prune== tmux list-sessions filtered by the name prefix (no GUI action).
-#   - read      == tmux capture-pane -p (current viewport, no scrollback).
+#   - tmux name == "aigentry-warp-<sid>" with '.' spelled %2E (tmux forbids '.' and ':').
+#                  The name is only what tmux refuses to duplicate; it is never proof.
+#   - ready     == a client is attached to the proven session.
+#   - alive     == present → alive; gone (no server at the recorded socket, no such pane)
+#                  → gone; anything unproven → INDETERMINATE→alive.
+#   - close     == only a proven session is killed (by id, on the recorded socket); then
+#                  the tab config and the pre-1304 sentinel go and the record becomes a
+#                  tombstone. Measured on the Mac: Warp closes the tab when its tmux client
+#                  exits, but the worker's `telepty allow` process can outlive the session.
+#                  Ending that process and the registry entry is session-cleanup's job,
+#                  not close's: close releases the SURFACE only, as cmux close does.
+#   - list/prune== the warp RECORDS, each proven (never the name prefix; no GUI action).
+#   - read      == tmux capture-pane -p of the RECORDED pane, after the proof.
 #   - focus     == macOS Accessibility raise of the window whose title is EXACTLY the
 #                  marker; a logged no-op where AX is unavailable.
 # tmux is a REQUIREMENT of this adapter: without it `open` fails at once (exit 2) and
@@ -733,17 +949,9 @@ _WH_WARP_TMUX_PREFIX="aigentry-warp-"
 # _wh_warp_sid_from_marker <marker> — recover sid from the "telepty::<sid>" marker.
 _wh_warp_sid_from_marker() { printf '%s' "${1#telepty::}"; }
 
-# _wh_warp_tmux_name <sid> / _wh_warp_tmux_sid <name> — the sid ↔ tmux session name map.
+# _wh_warp_tmux_name <sid> — the tmux session name for a warp worker.
 _wh_warp_tmux_name() { local sid="$1"; printf '%s%s' "$_WH_WARP_TMUX_PREFIX" "${sid//./%2E}"; }
-_wh_warp_tmux_sid() { printf '%s' "${1#"$_WH_WARP_TMUX_PREFIX"}" | sed 's/%2E/./g'; }
 
-# _wh_warp_session_for <marker|sid> — the tmux session name, or non-zero when the sid is
-# not one this layer could have opened (an untrusted handle never reaches tmux or a path).
-_wh_warp_session_for() {
-  local sid; sid=$(_wh_warp_sid_from_marker "${1:-}")
-  _wh_safe_sid "$sid" || return 1
-  _wh_warp_tmux_name "$sid"
-}
 
 # _wh_sq <value> — POSIX single-quoted shell word ('it'\''s'). Used for the pane command,
 # which Warp hands to the user's login shell as one command LINE (no argv channel).
@@ -786,12 +994,134 @@ _wh_tmux_answer_gone() {
   return 1
 }
 
-# _wh_tmux_session_state <name> — print present | gone | unknown for an exact session name.
-_wh_tmux_session_state() {
-  local name="$1" out
-  command -v tmux >/dev/null 2>&1 || { printf 'unknown'; return 0; }
-  if out=$(tmux has-session -t "=$name" 2>&1); then printf 'present'; return 0; fi
-  if _wh_tmux_answer_gone "$out"; then printf 'gone'; else printf 'unknown'; fi
+# ── task 1304 r5: ownership PROOF for tmux objects (warp sessions, tmux windows) ──────
+# One format reads everything an ownership check needs, from the pane this layer created:
+# socket | server pid | server start | session id | window id | pane id | marker | attached.
+# The marker is the user option @aigentry_attempt, set ON the tmux object at creation to
+# the attempt id of the open that created it (warp: session option; tmux: window option).
+_WH_TMUX_FMT='#{socket_path}|#{pid}|#{start_time}|#{session_id}|#{window_id}|#{pane_id}|#{@aigentry_attempt}|#{session_attached}'
+
+# _wh_tmux_path — the absolute path of the tmux on PATH. Exit 1: not found; 2: found but
+# not resolvable to an executable file (F11: a relative PATH entry is resolved, not refused).
+_wh_tmux_path() {
+  local p d
+  p=$(command -v tmux 2>/dev/null) || return 1
+  case "$p" in
+    /*) ;;
+    */*) d=$(cd "${p%/*}" 2>/dev/null && pwd -P) || return 2; p="$d/${p##*/}" ;;
+    *) return 1 ;; # an alias/function/builtin named tmux is not an executable
+  esac
+  [ -f "$p" ] && [ -x "$p" ] || return 2
+  printf '%s' "$p"
+}
+
+# _wh_tmux_parse_identity <format output> — set _WH_TI_* from one _WH_TMUX_FMT line.
+_wh_tmux_parse_identity() {
+  local pid start
+  IFS='|' read -r _WH_TI_SOCKET pid start _WH_TI_SESSION _WH_TI_WINDOW _WH_TI_PANE _WH_TI_MARK _WH_TI_ATTACHED <<EOF
+$1
+EOF
+  _WH_TI_SERVER="$pid:$start"
+}
+
+# _wh_tmux_probe — with a record loaded (_wh_record_read), re-read the recorded pane on the
+# RECORDED socket and compare. Prints one of:
+#   present  — same server incarnation, same session/window/pane ids, marker == attempt
+#   gone     — tmux answered: no server at that socket, or no such pane
+#   mismatch — something answers there but it is not this attempt's object (a restarted
+#              server reusing ids, a marker that differs or is absent)
+#   unproven — the record carries no tmux identity (v1, or an identity never read)
+#   unknown  — tmux could not answer (missing binary, permission, unknown output)
+# _wh_tmux_probe_set sets _WH_TP_STATE and _WH_TP_ATTACHED (attached clients when present)
+# in the caller's shell; _wh_tmux_probe prints the state.
+_wh_tmux_probe() { _wh_tmux_probe_set; printf '%s' "$_WH_TP_STATE"; }
+_wh_tmux_probe_set() {
+  local out
+  _WH_TP_ATTACHED=0; _WH_TP_STATE=unknown
+  if [ -z "$_WH_REC_TMUX_SOCKET" ] || [ -z "$_WH_REC_TMUX_PANE" ] || [ -z "$_WH_REC_ATTEMPT" ]; then
+    _WH_TP_STATE=unproven; return 0
+  fi
+  command -v tmux >/dev/null 2>&1 || return 0
+  if ! out=$(tmux -S "$_WH_REC_TMUX_SOCKET" display-message -p -t "$_WH_REC_TMUX_PANE" "$_WH_TMUX_FMT" 2>&1); then
+    if _wh_tmux_answer_gone "$out" || case "$out" in *"can't find pane"*) true ;; *) false ;; esac; then
+      _WH_TP_STATE=gone
+    fi
+    return 0
+  fi
+  _wh_tmux_parse_identity "$out"
+  if [ "$_WH_TI_SERVER" = "$_WH_REC_TMUX_SERVER" ] && [ "$_WH_TI_SESSION" = "$_WH_REC_TMUX_SESSION" ] \
+     && [ "$_WH_TI_WINDOW" = "$_WH_REC_TMUX_WINDOW" ] && [ "$_WH_TI_PANE" = "$_WH_REC_TMUX_PANE" ] \
+     && [ "$_WH_TI_MARK" = "$_WH_REC_ATTEMPT" ]; then
+    _WH_TP_STATE=present; _WH_TP_ATTACHED="${_WH_TI_ATTACHED:-0}"
+  else
+    _WH_TP_STATE=mismatch
+  fi
+}
+
+# _wh_tmux_bind_identity <socket|""> <target> <-w|""> — set this attempt's marker (window or
+# session option)
+# on the object just created and append its identity to the open's ident file. Non-zero
+# (nothing appended) when the marker cannot be set or read back.
+_wh_tmux_bind_identity() {
+  local sock="$1" target="$2" scope="$3" out
+  local -a t=(tmux) o=(set-option)
+  [ -n "${_WH_ATTEMPT:-}" ] || return 1
+  [ -n "$sock" ] && t=(tmux -S "$sock")   # empty: the default server of this caller
+  [ -n "$scope" ] && o=(set-option "$scope")
+  "${t[@]}" "${o[@]}" -t "$target" @aigentry_attempt "$_WH_ATTEMPT" >/dev/null 2>&1 || return 1
+  out=$("${t[@]}" display-message -p -t "$target" "$_WH_TMUX_FMT" 2>/dev/null) || return 1
+  _wh_tmux_parse_identity "$out"
+  [ "$_WH_TI_MARK" = "$_WH_ATTEMPT" ] && [ -n "$_WH_TI_PANE" ] || return 1
+  [ -n "${_WH_IDENT_FILE:-}" ] || return 0
+  printf 'tmux_socket=%s\ntmux_server=%s\ntmux_session=%s\ntmux_window=%s\ntmux_pane=%s\n' \
+    "$_WH_TI_SOCKET" "$_WH_TI_SERVER" "$_WH_TI_SESSION" "$_WH_TI_WINDOW" "$_WH_TI_PANE" >> "$_WH_IDENT_FILE"
+}
+
+# _wh_tmux_own_target <session|window> — the caller's own tmux session/window id when the
+# caller itself runs in a pane on the RECORDED socket; empty otherwise.
+_wh_tmux_own_target() {
+  local kind="$1" sock
+  [ -n "${TMUX:-}" ] && [ -n "${TMUX_PANE:-}" ] || return 0
+  sock="${TMUX%%,*}"
+  [ "$sock" = "$_WH_REC_TMUX_SOCKET" ] || return 0
+  if [ "$kind" = "session" ]; then
+    tmux -S "$sock" display-message -p -t "$TMUX_PANE" '#{session_id}' 2>/dev/null || true
+  else
+    tmux -S "$sock" display-message -p -t "$TMUX_PANE" '#{window_id}' 2>/dev/null || true
+  fi
+}
+
+# _wh_tmux_release <adapter> <session|window> <label> — the ONE destructive tmux path
+# (close, prune, open rollback): with the record loaded, kill the recorded object only
+# after _wh_tmux_probe says present. 0 released or proven gone; 1 not proven ours (nothing
+# killed, release UNCONFIRMED); 4 it is the caller's own (nothing killed).
+_wh_tmux_release() {
+  local adapter="$1" kind="$2" label="$3" state target own out manual
+  state=$(_wh_tmux_probe)
+  case "$state" in
+    gone) return 0 ;;
+    present) ;;
+    unproven)
+      # r6 (residual 4): a record without identity (written before round 5) names what
+      # an operator runs, after checking the object is the worker's, to close it by hand.
+      if [ "$adapter" = "warp" ]; then manual="tmux kill-session -t '=$(_wh_warp_tmux_name "$_WH_REC_SID")'"
+      else manual="tmux kill-window -t '$_WH_REC_HANDLE'"; fi
+      _wh_log "$adapter close: $label is recorded without tmux identity (a record from before task 1304 round 5), so it cannot be proven to be this attempt's object — nothing was killed, release UNCONFIRMED; an operator closes it by hand after checking it: $manual (wh_close_status=unconfirmed wh_close_category=close-refused)"
+      return 1 ;;
+    *)
+      _wh_log "$adapter close: $label is not proven to be this attempt's object (tmux probe: $state) — nothing was killed, release UNCONFIRMED (wh_close_status=unconfirmed wh_close_category=close-refused)"
+      return 1 ;;
+  esac
+  if [ "$kind" = "session" ]; then target="$_WH_REC_TMUX_SESSION"; else target="$_WH_REC_TMUX_WINDOW"; fi
+  own=$(_wh_tmux_own_target "$kind")
+  if [ -n "$own" ] && [ "$own" = "$target" ]; then
+    _wh_log "close REFUSED: $label is the surface this process runs in (adapter=$adapter) — nothing was closed (wh_close_refused=own-surface wh_close_category=close-refused)"
+    return 4
+  fi
+  if out=$(tmux -S "$_WH_REC_TMUX_SOCKET" "kill-$kind" -t "$target" 2>&1); then return 0; fi
+  [ "$(_wh_tmux_probe)" = "gone" ] && return 0
+  _wh_log "$adapter close: kill-$kind failed for $label and it was not proven gone — release UNCONFIRMED (wh_close_status=unconfirmed wh_close_category=$(_wh_fail_category "$out"))"
+  return 1
 }
 
 # _wh_warp_can_uiscript — 0 if macOS + osascript present (UI-scripting possible).
@@ -856,70 +1186,60 @@ _wh_warp_rm_tab_config() {
   rm -f "$dir/telepty-$sid.toml" 2>/dev/null || true
 }
 
+# _wh_warp_lookup <sid> [info] — task 1304 r5 (F02): ONLY the handle this layer recorded
+# for <sid> (live record or tombstone), never a telepty-provided marker and never a
+# synthesized one: a handle that no record proves is no handle.
 _wh_warp_lookup() {
-  local sid="$1" info="${2:-}"
-  if [ -z "$info" ]; then
-    info=$(telepty list --json 2>/dev/null | jq -c --arg sid "$sid" '.[] | select(.id == $sid)' 2>/dev/null | head -1)
-  fi
-  if [ -z "$info" ]; then
-    # task 1304 D2: no telepty row (the worker exited or was deregistered), but a sid
-    # opened as warp has its handle on record, so close-for-sid still reaches its tmux
-    # session — the warp analogue of cmux's title fallback (#523). No record → no mapping.
-    _wh_record_handle_for warp "$sid"
-    return 0
-  fi
-  local marker
-  marker=$(printf '%s' "$info" | jq -r '.warpWindowMarker // .warpSurfaceId // empty' 2>/dev/null || true)
-  # telepty may not persist the marker yet → synthesize the spawn-time contract.
-  [ -z "$marker" ] && marker="telepty::$sid"
-  printf '%s' "$marker"
+  local sid="${1:-}"
+  _wh_record_load_sid "$sid" || return 0
+  [ "$_WH_REC_ADAPTER" = "warp" ] && [ "$_WH_REC_STATE" != "pending" ] && printf '%s' "$_WH_REC_HANDLE"
+  return 0
 }
 
 # _wh_warp_close <marker> — kill the worker's tmux session, then remove what open wrote.
 # 0 released or already gone; 1 the release is UNCONFIRMED (tmux unreachable from this
 # caller, or a failed kill that tmux did not answer as "no such session").
+# _wh_warp_close <marker> — release the worker's tmux session, only with proof (r5).
+# 0 released or proven gone; 1 no record / not proven ours (nothing killed); 4 own surface.
 _wh_warp_close() {
-  local marker="$1" sid name out
+  local marker="$1" sid rc
   [ -z "$marker" ] && return 0
   sid=$(_wh_warp_sid_from_marker "$marker")
-  if ! _wh_safe_sid "$sid"; then
-    _wh_log "warp close: '$marker' names no sid this layer opens — nothing to release"
-    return 0
-  fi
-  name=$(_wh_warp_tmux_name "$sid")
-  _wh_refuse_own_surface warp "telepty::$sid" && return 4 # task 1304 r3: never the caller's own session
-  if ! command -v tmux >/dev/null 2>&1; then
-    _wh_log "warp close: tmux is not on this caller's PATH, so session $name cannot be released — release UNCONFIRMED (wh_close_status=unconfirmed)"
+  if ! _wh_record_find warp "$marker"; then
+    _wh_log "warp close: no record of this layer proves '$marker' — nothing was killed, release UNCONFIRMED (wh_close_status=unconfirmed wh_close_category=close-refused)"
     return 1
   fi
-  if ! out=$(tmux kill-session -t "=$name" 2>&1) && ! _wh_tmux_answer_gone "$out" \
-     && [ "$(_wh_tmux_session_state "$name")" != "gone" ]; then
-    _wh_log "warp close: kill-session failed for $name and the session was not proven gone — release UNCONFIRMED (wh_close_status=unconfirmed wh_close_category=$(_wh_fail_category "$out"))"
+  if [ "$_WH_REC_STATE" = "pending" ]; then
+    _wh_log "warp close: $marker is still being opened (attempt $_WH_REC_ATTEMPT) — nothing was killed, release UNCONFIRMED (wh_close_status=unconfirmed)"
     return 1
   fi
+  command -v tmux >/dev/null 2>&1 || {
+    _wh_log "warp close: tmux is not on this caller's PATH, so $marker cannot be released — release UNCONFIRMED (wh_close_status=unconfirmed)"
+    return 1; }
+  _wh_tmux_release warp session "$marker"; rc=$?
+  [ "$rc" -eq 0 ] || return "$rc"
   rm -f "$AIGENTRY_WARP_SURFACE_DIR/$sid.live" 2>/dev/null || true # pre-1304 sentinel, if any
   _wh_warp_rm_tab_config "$sid"
-  _wh_record_tombstone_sid "$sid"
+  _wh_record_mutate "$_WH_REC_SID" "$_WH_REC_ATTEMPT" tombstone
   return 0
 }
 
 _wh_warp_alive() {
-  local marker="$1" name
+  local marker="$1" state
   [ -z "$marker" ] && return 1
-  name=$(_wh_warp_session_for "$marker") || return 0 # unaddressable → cannot ask → INDETERMINATE→alive
-  [ "$(_wh_tmux_session_state "$name")" = "gone" ] && return 1
-  return 0 # present, or tmux could not answer → INDETERMINATE→alive (INV-17, as cmux)
+  _wh_record_find warp "$marker" || return 0 # no proof either way → INDETERMINATE→alive
+  state=$(_wh_tmux_probe)
+  case "$state" in
+    gone) return 1 ;;
+    present) return 0 ;;
+    *) _wh_log "warp alive: $marker not proven (tmux probe: $state) — INDETERMINATE, answering alive"; return 0 ;;
+  esac
 }
 
+# _wh_warp_list_ids — the recorded warp handles whose session is proven present (r5).
 _wh_warp_list_ids() {
-  local out name
-  command -v tmux >/dev/null 2>&1 || return 0
-  out=$(tmux list-sessions -F '#{session_name}' 2>/dev/null) || return 0
-  while IFS= read -r name; do
-    case "$name" in "$_WH_WARP_TMUX_PREFIX"?*) printf 'telepty::%s\n' "$(_wh_warp_tmux_sid "$name")" ;; esac
-  done <<EOF
-$out
-EOF
+  _wh_recorded_each warp _wh_list_if_present
+  return 0
 }
 
 _wh_warp_focus() {
@@ -942,40 +1262,9 @@ _wh_warp_focus() {
 # with cmux's seen-twice debounce: a candidate is closed only if it was ALSO a candidate
 # on the previous tick (ledger next to the records). Never a GUI action. Honors DRY_RUN.
 # Prints the count closed; always 0.
-_wh_warp_prune_orphans() {
-  local live_csv="${1:-}" protected_csv="${2:-}" dry="${DRY_RUN:-0}"
-  local ledger old new="" closed=0 marker sid nl=$'\n'
-  command -v tmux >/dev/null 2>&1 || { echo 0; return 0; }
-  ledger="$(_wh_state_dir)/warp-orphan-ledger"
-  old=$(cat "$ledger" 2>/dev/null || true)
-  while IFS= read -r marker; do
-    [ -z "$marker" ] && continue
-    sid=$(_wh_warp_sid_from_marker "$marker")
-    case ",$live_csv," in *",$sid,"*) continue ;; esac
-    case ",$protected_csv," in *",$marker,"*|*",$sid,"*) continue ;; esac
-    case "$nl$old$nl" in
-      *"$nl$marker$nl"*)
-        if [ "$dry" = "1" ]; then
-          _wh_log "PRUNE would-close warp $marker"
-          new="$new$marker$nl"
-        elif _wh_warp_close "$marker"; then
-          _wh_log "PRUNE closed warp $marker"
-          closed=$((closed + 1))
-        else
-          _wh_log "PRUNE close-failed warp $marker"
-          new="$new$marker$nl"
-        fi ;;
-      *) new="$new$marker$nl" ;; # first sighting → record + skip (debounce floor)
-    esac
-  done <<EOF
-$(_wh_warp_list_ids)
-EOF
-  if ( umask 077; mkdir -p "$(dirname "$ledger")" ) 2>/dev/null; then
-    printf '%s' "$new" > "$ledger" 2>/dev/null || true
-  fi
-  echo "$closed"
-  return 0
-}
+# _wh_warp_prune_orphans <live_ids_csv> <protected_refs_csv> — r5 (F02/F08): walks the
+# warp RECORDS, never tmux names; a session closes only through the proven release.
+_wh_warp_prune_orphans() { _wh_recorded_prune warp "${1:-}" "${2:-}"; }
 
 # Warp has no status CLI → status degrades to a no-op (§17).
 _wh_warp_set_status()    { return 0; }
@@ -983,11 +1272,15 @@ _wh_warp_clear_status()  { return 0; }
 
 # _wh_warp_read_screen <marker|sid> — task 1304 D4: the current viewport of the worker's
 # tmux pane (`capture-pane -p`, no -S: no scrollback). Non-zero when tmux cannot read it.
+# _wh_warp_read_screen <marker|sid> — the current viewport of the RECORDED pane on the
+# RECORDED socket, after the ownership probe (r5 F04/F05). Non-zero when not proven.
 _wh_warp_read_screen() {
-  local name
-  name=$(_wh_warp_session_for "${1:-}") || return 1
-  command -v tmux >/dev/null 2>&1 || { _wh_log "warp read_screen: tmux is not on PATH"; return 1; }
-  tmux capture-pane -p -t "=$name:"
+  local key="${1:-}" state
+  case "$key" in telepty::*) ;; *) key="telepty::$key" ;; esac
+  _wh_record_find warp "$key" || { _wh_log "warp read_screen: no record proves $key"; return 1; }
+  state=$(_wh_tmux_probe)
+  [ "$state" = "present" ] || { _wh_log "warp read_screen: $key not proven (tmux probe: $state)"; return 1; }
+  tmux -S "$_WH_REC_TMUX_SOCKET" capture-pane -p -t "$_WH_REC_TMUX_PANE"
 }
 
 # _wh_warp_ready_attestation — capability metadata (§12 BC2). wh_open's gate proves the
@@ -1032,18 +1325,24 @@ _wh_warp_deeplink_open() {
 
 # _wh_warp_wait_ready <tmux-name> — the warp ready-gate: poll up to WARP_READY_TIMEOUT_MS
 # for the worker's tmux session to exist (the tab ran its command). 0 ready, 1 timeout.
+# _wh_warp_wait_ready — with this attempt's record identity loaded: poll up to
+# WARP_READY_TIMEOUT_MS until a client is ATTACHED to the proven session (the Warp tab ran
+# its attach command). Prints the last probe state; 0 attached, 1 not observed in time.
 _wh_warp_wait_ready() {
-  local name="$1"
   local timeout_ms="${WARP_READY_TIMEOUT_MS:-10000}"
   local interval_ms="${WARP_READY_INTERVAL_MS:-200}"
   local interval_s; interval_s=$(awk -v ms="$interval_ms" 'BEGIN{printf "%.3f", ms/1000}')
   local max_iters=$(( timeout_ms / interval_ms )); [ "$max_iters" -lt 1 ] && max_iters=1
-  local i=0
+  local i=0 state=unknown
   while [ "$i" -lt "$max_iters" ]; do
-    [ "$(_wh_tmux_session_state "$name")" = "present" ] && return 0
+    _wh_tmux_probe_set; state="$_WH_TP_STATE"
+    if [ "$state" = "present" ] && [ "${_WH_TP_ATTACHED:-0}" -ge 1 ] 2>/dev/null; then
+      printf '%s' "$state"; return 0
+    fi
     i=$((i+1))
     sleep "$interval_s"
   done
+  printf '%s' "$state"
   return 1
 }
 
@@ -1059,12 +1358,29 @@ _wh_warp_wait_ready() {
 #        NO marker emitted.
 # AIGENTRY_WORKER_AUTO_RESTART is honoured exactly as _wh_cmux_open does (1/unset keeps
 # `--auto-restart`, 0 drops it, anything else is refused before anything is written).
+# _wh_warp_open <sid> <cwd> <cli_cmd> — r5 (F03): the LAYER creates the worker's tmux
+# session DETACHED, by exact name, so tmux refuses a name that already exists (a session
+# this attempt did not create is never adopted), marks it with this attempt's id, records
+# its identity, and only then opens a Warp tab whose single pane command is
+#   exec '<abs tmux>' -S '<socket>' attach-session -t '<$N>'
+# — one shell line, no typed input, addressing the exact session id on the exact socket.
+# Ready = a client is attached to that proven session. Exit contract:
+#   0  → marker "telepty::<sid>" printed (the record holds the session identity).
+#   2  → nothing of ours left running: tmux not found / not resolvable; bad
+#        AIGENTRY_WORKER_AUTO_RESTART; a sid that cannot name a file; no tab_config path;
+#        a tmux session of that name already exists (left alone); the marker could not be
+#        set (the session just created is killed); the tab config could not be written or
+#        the opener exited non-zero (whether Warp opened a tab is then UNKNOWN; the
+#        session is killed, which also ends any tab attached to it).
+#   3  → no client attached in time; the proven session is killed, no marker emitted.
 _wh_warp_open() {
   local sid="$1" cwd="$2" cli_cmd="$3"
-  local marker="telepty::$sid" tmux_bin restart_arg tcdir toml name wrapper pane
-  tmux_bin=$(command -v tmux 2>/dev/null || true)
-  case "$tmux_bin" in
-    /*) ;;
+  local marker="telepty::$sid" tmux_bin trc=0 restart_arg tcdir toml name wrapper pane out state
+  tmux_bin=$(_wh_tmux_path) || trc=$?
+  case "$trc" in
+    0) ;;
+    2) echo "ERR warp adapter: the tmux found on PATH ($(command -v tmux 2>/dev/null)) does not resolve to an executable file — fix PATH, or choose another adapter with AIGENTRY_WORKSPACE_HOST; nothing was opened" >&2
+       return 2 ;;
     *) echo "ERR warp adapter needs tmux, which is not on PATH (a Warp worker runs in its own tmux session that the Warp tab attaches to): install tmux, or choose another adapter with AIGENTRY_WORKSPACE_HOST — nothing was opened" >&2
        return 2 ;;
   esac
@@ -1083,29 +1399,44 @@ _wh_warp_open() {
   }
   toml="$tcdir/telepty-$sid.toml"
   name=$(_wh_warp_tmux_name "$sid")
-
-  # The worker wrapper is what tmux runs (through its default shell) inside the session;
-  # cli_cmd stays unquoted because it is a COMMAND LINE that must word-split. The pane
-  # command is ONE shell line for the tab's login shell: every value in it is a POSIX
-  # single-quoted word (an apostrophe or `$( )` in a cwd stays data), and tmux is called
-  # by its absolute path so the tab's PATH cannot pick another binary.
   wrapper="$(_wh_foreign_env_scrub tmux) telepty allow --id $(_wh_sq "$sid")$restart_arg $cli_cmd"
-  pane="exec $(_wh_sq "$tmux_bin") new-session -A -s $(_wh_sq "$name") -c $(_wh_sq "$cwd") $(_wh_sq "$wrapper")"
 
+  # 1. create, detached and by exact name: tmux itself refuses an existing name.
+  if ! out=$("$tmux_bin" new-session -d -s "$name" -c "$cwd" -P -F "$_WH_TMUX_FMT" "$wrapper" 2>&1); then
+    echo "ERR warp wh_open: tmux did not create session $name (it may already exist; an existing session is never adopted) — nothing was opened by this attempt (wh_open_category=$(_wh_fail_category "$out"))" >&2
+    return 2
+  fi
+  _wh_tmux_parse_identity "$out"
+  local sock="$_WH_TI_SOCKET" sess="$_WH_TI_SESSION"
+  # 2. mark it with this attempt and record its identity (the ident file wh_open stores).
+  if [ -z "$sock" ] || [ -z "$sess" ] || ! _wh_tmux_bind_identity "$sock" "$sess" ""; then
+    echo "ERR warp wh_open: session $name was created but this attempt's marker could not be set or read back — killing exactly what was created; nothing is left running" >&2
+    [ -n "$sock" ] && [ -n "$sess" ] && "$tmux_bin" -S "$sock" kill-session -t "$sess" >/dev/null 2>&1
+    return 2
+  fi
+  # the probe below reads the identity this attempt just bound
+  _WH_REC_TMUX_SOCKET="$_WH_TI_SOCKET"; _WH_REC_TMUX_SERVER="$_WH_TI_SERVER"
+  _WH_REC_TMUX_SESSION="$_WH_TI_SESSION"; _WH_REC_TMUX_WINDOW="$_WH_TI_WINDOW"
+  _WH_REC_TMUX_PANE="$_WH_TI_PANE"; _WH_REC_ATTEMPT="$_WH_ATTEMPT"
+  # 3. the tab: one pane command attaching to the exact session id on the exact socket.
+  pane="exec $(_wh_sq "$tmux_bin") -S $(_wh_sq "$sock") attach-session -t $(_wh_sq "$sess")"
   if ! _wh_warp_write_tab_config "$toml" "$marker" "$cwd" "$pane"; then
-    echo "[workspace-host] warp wh_open: failed to write tab_config $toml" >&2
+    echo "[workspace-host] warp wh_open: failed to write tab_config $toml — killing this attempt's session $sess" >&2
     rm -f "$toml" 2>/dev/null || true
+    _wh_tmux_release warp session "$marker" >/dev/null 2>&1
     return 2
   fi
   if ! _wh_warp_deeplink_open "telepty-$sid"; then
-    echo "[workspace-host] warp wh_open: deeplink open failed (no open/xdg-open) — no surface spawned" >&2
+    echo "[workspace-host] warp wh_open: the Warp opener (open/xdg-open) exited non-zero or is missing — whether a tab opened is UNKNOWN; killing this attempt's session $sess (which also ends any tab attached to it)" >&2
     rm -f "$toml" 2>/dev/null || true
+    _wh_tmux_release warp session "$marker" >/dev/null 2>&1
     return 2
   fi
-  if ! _wh_warp_wait_ready "$name"; then
-    echo "[workspace-host] warp wh_open: ready-gate timed out after ${WARP_READY_TIMEOUT_MS:-10000}ms — tmux session $name never appeared; removing the tab_config, no handle emitted." >&2
+  # 4. ready = a client is attached to the proven session.
+  if ! state=$(_wh_warp_wait_ready); then
+    echo "[workspace-host] warp wh_open: no client attached to session $sess within ${WARP_READY_TIMEOUT_MS:-10000}ms (last tmux probe: $state) — killing this attempt's session only; no handle emitted." >&2
     rm -f "$toml" 2>/dev/null || true
-    tmux kill-session -t "=$name" >/dev/null 2>&1 || true
+    _wh_tmux_release warp session "$marker" >/dev/null 2>&1
     return 3
   fi
   printf '%s\n' "$marker"
@@ -1148,10 +1479,20 @@ _wh_fallback_spawn() {
     # shell parses it, so there is no second parser to fight — unlike iTerm).
     # task 1304: spawn_tmux_window now prints the new window's id; this branch keeps
     # handing back the sid, so that id is discarded here rather than doubling stdout.
-    platform::spawn_tmux_window "$_sid" "$_cwd" "$(_wh_foreign_env_scrub tmux) telepty allow --id $_q_sid --auto-restart $_cli_cmd" >/dev/null
+    local _out _id
+    _out=$(platform::spawn_tmux_window "$_sid" "$_cwd" "$(_wh_foreign_env_scrub tmux) telepty allow --id $_q_sid --auto-restart $_cli_cmd")
     # #1303: a spawn that did not happen hands back NO handle — _wh_iterm_open's contract (2).
     local _rc=$?
     [ "$_rc" -eq 0 ] || { echo "ERR tmux spawn failed (rc=$_rc) — the spawn command did not confirm success, so no handle is returned" >&2; return 2; }
+    # task 1304 r5 (F07): the worker really runs in tmux, so tmux is what gets recorded,
+    # with its real window id and this attempt's marker; stdout keeps handing back the sid.
+    _id=$(printf '%s\n' "$_out" | grep -E '^@[0-9]+$' | tail -n 1)
+    if [ -n "$_id" ] && [ -n "${_WH_IDENT_FILE:-}" ] && _wh_tmux_bind_identity "${TMUX:+${TMUX%%,*}}" "$_id" -w; then
+      printf 'adapter=tmux\nhandle=%s\n' "$_id" >> "$_WH_IDENT_FILE"
+    elif [ -n "${_WH_IDENT_FILE:-}" ]; then
+      _wh_log "fallback: the tmux window could not be bound to this attempt — it is recorded as adapter=tmux without proof, so close/read will refuse it"
+      printf 'adapter=tmux\nhandle=%s\n' "${_id:-$_sid}" >> "$_WH_IDENT_FILE"
+    fi
     echo "$_sid"
   else
     # `telepty spawn -- …` execs its argv directly, so this takes the true argv
@@ -1186,6 +1527,10 @@ _wh_aterm_open() {
 # `tmux new-window -c` propagates cwd correctly. The window is still named $sid; the
 # handle is its window id (`@N`, task 1304 D3), which tmux keeps unique per server and
 # which the lifecycle verbs below can address later — not the sid.
+# _wh_tmux_open <sid> <cwd> <cli_cmd> — tmux new-window via platform:: (Tier 1). The
+# handle is the window id (`@N`); r5: the window is also marked with this attempt's id and
+# its socket / server incarnation / session / pane are recorded, so every later verb can
+# prove it is still this attempt's window (a window id alone is only unique per server).
 _wh_tmux_open() {
   local sid="$1" cwd="$2" cli_cmd="$3" out id
   # #926: see _wh_fallback_spawn's tmux branch — cwd never enters this string, the
@@ -1197,61 +1542,63 @@ _wh_tmux_open() {
   [ "$rc" -eq 0 ] || { echo "ERR tmux spawn failed (rc=$rc) — the spawn command did not confirm success, so no handle is returned" >&2; return 2; }
   id=$(printf '%s\n' "$out" | grep -E '^@[0-9]+$' | tail -n 1)
   [ -n "$id" ] || { echo "ERR tmux new-window printed no window id — no handle to return (a window named $sid may exist)" >&2; return 2; }
+  if ! _wh_tmux_bind_identity "${TMUX:+${TMUX%%,*}}" "$id" -w; then
+    _wh_log "tmux open: window $id could not be bound to this attempt (marker/identity unreadable) — it is recorded without proof, so close/read/alive will refuse or answer indeterminate"
+  fi
   echo "$id"
 }
 
-# tmux lifecycle on the window id (task 1304 D3). tmux's own "no such window / no
-# server" answer is the only gone; a probe tmux cannot answer stays INDETERMINATE→alive.
-_wh_tmux_lookup() { _wh_record_handle_for tmux "$1"; }
-
-# _wh_tmux_window_state <@id> — present | gone | unknown.
-_wh_tmux_window_state() {
-  local id="$1" out nl=$'\n'
-  command -v tmux >/dev/null 2>&1 || { printf 'unknown'; return 0; }
-  if ! out=$(tmux list-windows -a -F '#{window_id}' 2>&1); then
-    if _wh_tmux_answer_gone "$out"; then printf 'gone'; else printf 'unknown'; fi
-    return 0
-  fi
-  case "$nl$out$nl" in *"$nl$id$nl"*) printf 'present' ;; *) printf 'gone' ;; esac
+# tmux lifecycle on the RECORDED window (r5): every verb loads the record and proves the
+# window (server incarnation, ids, marker) before acting or answering.
+_wh_tmux_lookup() {
+  _wh_record_load_sid "${1:-}" || return 0
+  [ "$_WH_REC_ADAPTER" = "tmux" ] && [ "$_WH_REC_STATE" != "pending" ] && printf '%s' "$_WH_REC_HANDLE"
+  return 0
 }
 
+
+
 _wh_tmux_alive() {
-  local id="$1"
-  case "$id" in @[0-9]*) ;; *) return 0 ;; esac # not a window id → cannot ask → alive
-  [ "$(_wh_tmux_window_state "$id")" = "gone" ] && return 1
-  return 0
+  local id="$1" state
+  _wh_record_find tmux "$id" || return 0 # no proof either way → INDETERMINATE→alive
+  state=$(_wh_tmux_probe)
+  case "$state" in
+    gone) return 1 ;;
+    present) return 0 ;;
+    *) _wh_log "tmux alive: $id not proven (tmux probe: $state) — INDETERMINATE, answering alive"; return 0 ;;
+  esac
 }
 
 _wh_tmux_close() {
-  local id="$1" out
-  case "$id" in @[0-9]*) ;; "") return 0 ;; *) _wh_log "tmux close: '$id' is not a window id — nothing to release"; return 0 ;; esac
-  _wh_refuse_own_surface tmux "$id" && return 4 # task 1304 r3: never the caller's own window
-  command -v tmux >/dev/null 2>&1 || { _wh_log "tmux close: tmux is not on this caller's PATH, so $id cannot be released — release UNCONFIRMED (wh_close_status=unconfirmed)"; return 1; }
-  if ! out=$(tmux kill-window -t "$id" 2>&1) && ! _wh_tmux_answer_gone "$out" \
-     && [ "$(_wh_tmux_window_state "$id")" != "gone" ]; then
-    _wh_log "tmux close: kill-window failed for $id and the window was not proven gone — release UNCONFIRMED (wh_close_status=unconfirmed wh_close_category=$(_wh_fail_category "$out"))"
+  local id="$1" rc
+  [ -z "$id" ] && return 0
+  if ! _wh_record_find tmux "$id"; then
+    _wh_log "tmux close: no record of this layer proves '$id' (or several do) — nothing was killed, release UNCONFIRMED (wh_close_status=unconfirmed wh_close_category=close-refused)"
     return 1
   fi
-  return 0
+  command -v tmux >/dev/null 2>&1 || { _wh_log "tmux close: tmux is not on this caller's PATH, so $id cannot be released — release UNCONFIRMED (wh_close_status=unconfirmed)"; return 1; }
+  _wh_tmux_release tmux window "$id"; rc=$?
+  [ "$rc" -eq 0 ] && _wh_record_mutate "$_WH_REC_SID" "$_WH_REC_ATTEMPT" tombstone
+  return "$rc"
 }
 
 # _wh_tmux_list_ids — the recorded tmux handles whose window still exists.
+# _wh_tmux_list_ids — the recorded tmux handles whose window is proven present.
 _wh_tmux_list_ids() {
-  local f
-  for f in "$(_wh_state_dir)"/*.rec; do
-    [ -e "$f" ] || continue
-    _wh_record_read "$f" || continue
-    [ "$_WH_REC_ADAPTER" = "tmux" ] || continue
-    [ "$(_wh_tmux_window_state "$_WH_REC_HANDLE")" = "present" ] && printf '%s\n' "$_WH_REC_HANDLE"
-  done
+  _wh_recorded_each tmux _wh_list_if_present
   return 0
 }
 
+# _wh_tmux_prune_orphans <live_ids_csv> <protected_refs_csv> — r5 (F08): walks the tmux
+# RECORDS; a window closes only through the proven release.
+_wh_tmux_prune_orphans() { _wh_recorded_prune tmux "${1:-}" "${2:-}"; }
+
 _wh_tmux_read_screen() {
-  local id="$1"
-  case "$id" in @[0-9]*) ;; *) return 1 ;; esac
-  command -v tmux >/dev/null 2>&1 || { _wh_log "tmux read_screen: tmux is not on PATH"; return 1; }
-  tmux capture-pane -p -t "$id"
+  local id="$1" state
+  _wh_record_find tmux "$id" || { _wh_log "tmux read_screen: no record proves $id"; return 1; }
+  state=$(_wh_tmux_probe)
+  [ "$state" = "present" ] || { _wh_log "tmux read_screen: $id not proven (tmux probe: $state)"; return 1; }
+  tmux -S "$_WH_REC_TMUX_SOCKET" capture-pane -p -t "$_WH_REC_TMUX_PANE"
 }
 
 # _wh_wezterm_open <sid> <cwd> <cli_cmd> — wezterm cli spawn, else fallback (Tier 1).
@@ -1478,12 +1825,21 @@ EOF
 # -----------------------------------------------------------------------------
 # per-sid adapter record (task 1304 ADR D2) — the adapter follows the session
 # -----------------------------------------------------------------------------
-# A successful wh_open writes ONE line `v1<TAB><adapter><TAB><host_id>` to
-# ${AIGENTRY_WH_STATE_DIR:-$HOME/.aigentry/workspace-host}/<sid>.rec; the close verbs
-# remove it. Sids are untrusted: only a sid matching [A-Za-z0-9][A-Za-z0-9._-]{0,199}
-# names a file (no '/', never '.' or '..'), and a record is DATA — read with `read -r`,
-# checked field by field, its adapter accepted only if registered; nothing in it is
-# ever evaluated. A malformed or symlinked record is treated as absent.
+# Record v2 (task 1304 r5, F06). wh_open writes, BEFORE it spawns, a `pending` record bound
+# to a fresh attempt id, and completes it (state=open, handle, the adapter's immutable
+# object identity) before it reports success; a record that cannot be written fails the
+# open loudly. File: ${AIGENTRY_WH_STATE_DIR:-$HOME/.aigentry/workspace-host}/<enc>.rec
+# where <enc> is the sid with every upper-case letter X written as "=x", so two sids that
+# differ only in case never share a file on a case-insensitive filesystem; the file also
+# carries `sid=` and is accepted only for exactly that sid. Content: `v2` then key=value
+# lines (sid, attempt, state, adapter, handle, tmux_socket, tmux_server, tmux_session,
+# tmux_window, tmux_pane). Every change happens under a per-sid mkdir lock and only for
+# the attempt the caller resolved, so a stale close or cleanup never tombstones or deletes
+# a newer attempt's record. Sids are untrusted: only [A-Za-z0-9][A-Za-z0-9._-]{0,199}
+# names a file; a record is DATA — read line by line with `read -r`, each key assigned by
+# a case arm, nothing evaluated; a malformed, symlinked or foreign-sid file is absent.
+# v1 one-line records (rounds 1–4) are still read; they carry no identity, so a tmux/warp
+# verb that needs proof refuses them.
 _WH_SID_CHARS='ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789'
 
 _wh_state_dir() { printf '%s' "${AIGENTRY_WH_STATE_DIR:-$HOME/.aigentry/workspace-host}"; }
@@ -1498,40 +1854,249 @@ _wh_safe_sid() {
 
 # _wh_record_read <file> — set _WH_REC_ADAPTER / _WH_REC_HANDLE from a record; non-zero
 # (and both empty) when the file is absent, a symlink or malformed.
+# _wh_rec_enc <sid> — the case-independent file stem for <sid>; non-zero when <sid> cannot
+# name a file (unsafe, or longer than 240 encoded characters).
+_wh_rec_enc() {
+  local s="${1:-}" out="" i c
+  _wh_safe_sid "$s" || return 1
+  i=0
+  while [ "$i" -lt "${#s}" ]; do
+    c="${s:$i:1}"
+    case "$c" in
+      [ABCDEFGHIJKLMNOPQRSTUVWXYZ]) out="$out=$(printf '%s' "$c" | LC_ALL=C tr 'ABCDEFGHIJKLMNOPQRSTUVWXYZ' 'abcdefghijklmnopqrstuvwxyz')" ;;
+      *) out="$out$c" ;;
+    esac
+    i=$((i + 1))
+  done
+  [ "${#out}" -le 240 ] || return 1
+  printf '%s' "$out"
+}
+
+# _wh_record_read <file> — load one record into _WH_REC_*; non-zero (all empty) when the
+# file is absent, a symlink or malformed.
 _wh_record_read() {
-  local f="$1" ver="" adapter="" handle="" extra=""
-  _WH_REC_ADAPTER=""; _WH_REC_HANDLE=""
+  local f="$1" first="" line k v ver="" adapter="" handle="" extra=""
+  _WH_REC_VER=""; _WH_REC_SID=""; _WH_REC_ATTEMPT=""; _WH_REC_STATE=""; _WH_REC_ADAPTER=""; _WH_REC_HANDLE=""
+  _WH_REC_TMUX_SOCKET=""; _WH_REC_TMUX_SERVER=""; _WH_REC_TMUX_SESSION=""; _WH_REC_TMUX_WINDOW=""; _WH_REC_TMUX_PANE=""
+  _WH_REC_CMUX_WS=""; _WH_REC_CMUX_SURFACE=""
+  _WH_REC_FILE=""
   [ -f "$f" ] && [ ! -L "$f" ] || return 1
-  { IFS=$'\t' read -r ver adapter handle extra || :; } < "$f" 2>/dev/null || return 1
-  [ "$ver" = "v1" ] && [ -n "$handle" ] && [ -z "$extra" ] || return 1
-  _wh_is_registered "$adapter" || return 1
-  _WH_REC_ADAPTER="$adapter"; _WH_REC_HANDLE="$handle"
+  { IFS= read -r first || :; } < "$f" 2>/dev/null || return 1
+  if [ "$first" = "v2" ]; then
+    local skip=1
+    while IFS= read -r line || [ -n "$line" ]; do
+      [ "$skip" = 1 ] && { skip=0; continue; }
+      k="${line%%=*}"; v="${line#*=}"
+      [ "$k" = "$line" ] && continue
+      case "$k" in
+        sid) _WH_REC_SID="$v" ;;          attempt) _WH_REC_ATTEMPT="$v" ;;
+        state) _WH_REC_STATE="$v" ;;      adapter) _WH_REC_ADAPTER="$v" ;;
+        handle) _WH_REC_HANDLE="$v" ;;    tmux_socket) _WH_REC_TMUX_SOCKET="$v" ;;
+        tmux_server) _WH_REC_TMUX_SERVER="$v" ;; tmux_session) _WH_REC_TMUX_SESSION="$v" ;;
+        tmux_window) _WH_REC_TMUX_WINDOW="$v" ;; tmux_pane) _WH_REC_TMUX_PANE="$v" ;;
+        cmux_workspace) _WH_REC_CMUX_WS="$v" ;; cmux_surface) _WH_REC_CMUX_SURFACE="$v" ;;
+      esac
+    done < "$f"
+    _WH_REC_VER=v2
+    case "$_WH_REC_STATE" in pending|open|closed) ;; *) _wh_record_clear; return 1 ;; esac
+    [ -n "$_WH_REC_SID" ] && [ -n "$_WH_REC_ATTEMPT" ] || { _wh_record_clear; return 1; }
+    [ "$_WH_REC_STATE" = "pending" ] || [ -n "$_WH_REC_HANDLE" ] || { _wh_record_clear; return 1; }
+  else
+    IFS=$'\t' read -r ver adapter handle extra <<EOF
+$first
+EOF
+    [ "$ver" = "v1" ] && [ -n "$handle" ] && [ -z "$extra" ] || return 1
+    _WH_REC_VER=v1; _WH_REC_STATE=open; _WH_REC_ADAPTER="$adapter"; _WH_REC_HANDLE="$handle"
+  fi
+  _wh_is_registered "$_WH_REC_ADAPTER" || { _wh_record_clear; return 1; }
+  _WH_REC_FILE="$f"
   return 0
+}
+_wh_record_clear() {
+  _WH_REC_VER=""; _WH_REC_SID=""; _WH_REC_ATTEMPT=""; _WH_REC_STATE=""; _WH_REC_ADAPTER=""; _WH_REC_HANDLE=""
+  _WH_REC_TMUX_SOCKET=""; _WH_REC_TMUX_SERVER=""; _WH_REC_TMUX_SESSION=""; _WH_REC_TMUX_WINDOW=""; _WH_REC_TMUX_PANE=""
+  _WH_REC_CMUX_WS=""; _WH_REC_CMUX_SURFACE=""
+  _WH_REC_FILE=""
+}
+
+# _wh_record_load_sid <sid> — the live record of <sid>, else its tombstone. A v2 file is
+# accepted only when its sid= is exactly <sid> (case-sensitive).
+_wh_record_load_sid() {
+  local sid="${1:-}" enc dir ext
+  enc=$(_wh_rec_enc "$sid") || return 1
+  dir=$(_wh_state_dir)
+  for ext in rec closed; do
+    if _wh_record_read "$dir/$enc.$ext"; then
+      [ "$_WH_REC_VER" = "v1" ] && { _WH_REC_SID="$sid"; return 0; }
+      [ "$_WH_REC_SID" = "$sid" ] && return 0
+      _wh_record_clear
+    fi
+  done
+  return 1
+}
+
+# _wh_record_find <adapter> <host_id> — load THE record that names <host_id> for
+# <adapter>: through the sid in hand (_WH_CTX_SID, set by the by-sid verbs) or in a warp
+# marker when there is one, else by a scan that must find exactly one match (a tmux window
+# id is only unique per server, so two matches prove nothing and the answer is no).
+_wh_record_find() {
+  local adapter="$1" handle="${2:-}" sid="" f hit="" n=0
+  [ -n "$handle" ] || return 1
+  if [ -n "${_WH_CTX_SID:-}" ]; then sid="$_WH_CTX_SID"
+  elif [ "$adapter" = "warp" ]; then sid=$(_wh_warp_sid_from_marker "$handle"); fi
+  if [ -n "$sid" ]; then
+    _wh_record_load_sid "$sid" && [ "$_WH_REC_ADAPTER" = "$adapter" ] && [ "$_WH_REC_HANDLE" = "$handle" ] && return 0
+    _wh_record_clear; return 1
+  fi
+  for f in "$(_wh_state_dir)"/*.rec "$(_wh_state_dir)"/*.closed; do
+    [ -e "$f" ] || continue
+    _wh_record_read "$f" || continue
+    [ "$_WH_REC_ADAPTER" = "$adapter" ] && [ "$_WH_REC_HANDLE" = "$handle" ] || continue
+    n=$((n + 1)); hit="$f"
+  done
+  if [ "$n" -ne 1 ]; then
+    [ "$n" -gt 1 ] && _wh_log "record: $n records name $adapter handle $handle — none is trusted"
+    _wh_record_clear; return 1
+  fi
+  _wh_record_read "$hit"
+}
+
+# _wh_rec_lock <enc> / _wh_rec_unlock <enc> — per-sid mutual exclusion (mkdir is atomic on
+# every POSIX filesystem; a lock left by a crash is taken over after 60 s).
+_wh_rec_lock() {
+  local d="$(_wh_state_dir)/.lock.$1" tries=0
+  ( umask 077; mkdir -p "$(_wh_state_dir)" ) 2>/dev/null || return 1
+  while ! mkdir "$d" 2>/dev/null; do
+    if [ -n "$(find "$d" -maxdepth 0 -mmin +1 2>/dev/null)" ]; then rmdir "$d" 2>/dev/null; continue; fi
+    tries=$((tries + 1)); [ "$tries" -ge 50 ] && return 1
+    sleep 0.1
+  done
+  return 0
+}
+_wh_rec_unlock() { rmdir "$(_wh_state_dir)/.lock.$1" 2>/dev/null || true; }
+
+# _wh_new_attempt — a fresh attempt id (hex from /dev/urandom; pid/time if unavailable).
+_wh_new_attempt() {
+  local a
+  a=$(od -An -tx1 -N8 /dev/urandom 2>/dev/null | tr -d ' \n')
+  [ -n "$a" ] || a="$$-${RANDOM:-0}-$(date +%s)"
+  printf '%s' "$a"
 }
 
 # _wh_record_write <sid> <adapter> <host_id> — best-effort; a sid or handle that cannot be
 # recorded is said once on stderr and later verbs fall back to the default rule.
-_wh_record_write() {
-  local sid="$1" adapter="$2" handle="$3" dir tmp
-  if ! _wh_safe_sid "$sid"; then
-    _wh_log "record: sid has characters a record name cannot carry — adapter=$adapter not remembered; later verbs use the default rule"
-    return 0
-  fi
-  case "$handle" in
-    ""|*$'\t'*|*$'\n'*|*$'\r'*) _wh_log "record: adapter=$adapter gave no single-line host id for $sid — not remembered"; return 0 ;;
-  esac
+# _wh_record_store <sid> <attempt> <pending|open> <adapter> <handle> [ident-file] — write the
+# record under the sid lock. pending: refused while ANOTHER attempt's open is pending; an
+# older open record is superseded (its attempt-bound closes then no longer match). open:
+# only the attempt that wrote the pending record may complete it. Identity lines are taken
+# from the ident file by known key only. 0 written, 1 refused/failed (caller is loud).
+_wh_record_store() {
+  local sid="$1" attempt="$2" state="$3" adapter="$4" handle="$5" ident="${6:-}" enc dir tmp line k
+  enc=$(_wh_rec_enc "$sid") || return 1
+  case "$handle" in *$'\n'*|*$'\r'*) return 1 ;; esac
+  [ "$state" = "pending" ] || [ -n "$handle" ] || return 1
   dir=$(_wh_state_dir)
-  if ! ( umask 077; mkdir -p "$dir" ) 2>/dev/null; then
-    _wh_log "record: state dir cannot be created — adapter=$adapter for $sid not remembered"
-    return 0
+  _wh_rec_lock "$enc" || return 1
+  if _wh_record_read "$dir/$enc.rec" && [ "$_WH_REC_VER" = "v2" ] && [ "$_WH_REC_SID" = "$sid" ]; then
+    if [ "$state" = "pending" ] && [ "$_WH_REC_STATE" = "pending" ] && [ "$_WH_REC_ATTEMPT" != "$attempt" ]; then
+      _wh_rec_unlock "$enc"; _wh_log "record: another open of $sid is in progress (attempt $_WH_REC_ATTEMPT)"; return 1
+    fi
+    if [ "$state" = "open" ] && [ "$_WH_REC_ATTEMPT" != "$attempt" ]; then
+      _wh_rec_unlock "$enc"; _wh_log "record: the record of $sid changed under this open (attempt $attempt)"; return 1
+    fi
+    if [ "$state" = "pending" ] && [ "$_WH_REC_STATE" = "open" ]; then
+      _wh_log "record: superseding the open record of $sid (attempt $_WH_REC_ATTEMPT) with attempt $attempt"
+    fi
+  elif [ "$state" = "open" ]; then
+    _wh_rec_unlock "$enc"; _wh_log "record: the pending record of $sid (attempt $attempt) is gone"; return 1
   fi
-  tmp="$dir/.$sid.rec.$$"
-  if printf 'v1\t%s\t%s\n' "$adapter" "$handle" > "$tmp" 2>/dev/null && mv -f "$tmp" "$dir/$sid.rec" 2>/dev/null; then
-    rm -f "$dir/$sid.closed" 2>/dev/null || true # a re-open supersedes an old tombstone
-    return 0
+  tmp="$dir/.$enc.rec.$$"
+  {
+    printf 'v2\nsid=%s\nattempt=%s\nstate=%s\nadapter=%s\nhandle=%s\n' "$sid" "$attempt" "$state" "$adapter" "$handle"
+    if [ -n "$ident" ] && [ -f "$ident" ]; then
+      while IFS= read -r line || [ -n "$line" ]; do
+        k="${line%%=*}"
+        case "$k" in tmux_socket|tmux_server|tmux_session|tmux_window|tmux_pane|cmux_workspace|cmux_surface) printf '%s\n' "$line" ;; esac
+      done < "$ident"
+    fi
+  } > "$tmp" 2>/dev/null && mv -f "$tmp" "$dir/$enc.rec" 2>/dev/null || {
+    rm -f "$tmp" 2>/dev/null; _wh_rec_unlock "$enc"; return 1; }
+  [ "$state" = "open" ] && rm -f "$dir/$enc.closed" 2>/dev/null # a completed re-open supersedes an old tombstone
+  _wh_rec_unlock "$enc"
+  return 0
+}
+
+# _wh_record_mutate <sid> <attempt> <tombstone|drop> — change ONLY that attempt's record:
+# tombstone renames its live record to the tombstone; drop removes its live record and its
+# tombstone (a pending record is never dropped). A record of another attempt is untouched.
+_wh_record_mutate() {
+  local sid="${1:-}" attempt="${2:-}" op="$3" enc dir ext
+  [ -n "$attempt" ] || return 0
+  enc=$(_wh_rec_enc "$sid") || return 0
+  dir=$(_wh_state_dir)
+  _wh_rec_lock "$enc" || { _wh_log "record: lock for $sid not obtained — record left as it is"; return 0; }
+  if [ "$op" = "tombstone" ]; then
+    if _wh_record_read "$dir/$enc.rec" && [ "$_WH_REC_ATTEMPT" = "$attempt" ]; then
+      mv -f "$dir/$enc.rec" "$dir/$enc.closed" 2>/dev/null
+    fi
+  else
+    for ext in rec closed; do
+      if _wh_record_read "$dir/$enc.$ext" && [ "$_WH_REC_ATTEMPT" = "$attempt" ] && [ "$_WH_REC_STATE" != "pending" ]; then
+        rm -f "$dir/$enc.$ext" 2>/dev/null
+      fi
+    done
   fi
-  rm -f "$tmp" 2>/dev/null || true
-  _wh_log "record: write failed — adapter=$adapter for $sid not remembered"
+  _wh_rec_unlock "$enc"
+  return 0
+}
+
+# _wh_recorded_each <adapter> <fn> — call <fn> once per OPEN record of <adapter>, with the
+# record loaded.
+_wh_recorded_each() {
+  local adapter="$1" fn="$2" f
+  for f in "$(_wh_state_dir)"/*.rec; do
+    [ -e "$f" ] || continue
+    _wh_record_read "$f" || continue
+    [ "$_WH_REC_ADAPTER" = "$adapter" ] && [ "$_WH_REC_STATE" = "open" ] || continue
+    "$fn"
+  done
+  return 0
+}
+_wh_list_if_present() { [ "$(_wh_tmux_probe)" = "present" ] && printf '%s\n' "$_WH_REC_HANDLE"; return 0; }
+
+# _wh_recorded_prune <adapter> <live_ids_csv> <protected_csv> — r5 (F02/F08): walk the OPEN
+# records of <adapter>; a record whose sid is absent from the live set on two consecutive
+# ticks (seen-twice ledger) is closed through the adapter's PROVEN close (never by name).
+# Honours DRY_RUN. Prints the count closed; refusals are labelled on stderr.
+_wh_recorded_prune() {
+  local adapter="$1" live="${2:-}" prot="${3:-}" dry="${DRY_RUN:-0}" ledger old new="" closed=0 nl=$'\n'
+  local f sid handle rc
+  ledger="$(_wh_state_dir)/$adapter-orphan-ledger"
+  old=$(cat "$ledger" 2>/dev/null || true)
+  for f in "$(_wh_state_dir)"/*.rec; do
+    [ -e "$f" ] || continue
+    _wh_record_read "$f" || continue
+    [ "$_WH_REC_ADAPTER" = "$adapter" ] && [ "$_WH_REC_STATE" = "open" ] || continue
+    sid="$_WH_REC_SID"; handle="$_WH_REC_HANDLE"
+    [ -n "$sid" ] || continue
+    case ",$live," in *",$sid,"*) continue ;; esac
+    case ",$prot," in *",$handle,"*|*",$sid,"*) continue ;; esac
+    case "$nl$old$nl" in
+      *"$nl$sid$nl"*)
+        if [ "$dry" = "1" ]; then
+          _wh_log "PRUNE would-close $adapter $handle (sid=$sid)"; new="$new$sid$nl"; continue
+        fi
+        rc=0; _WH_CTX_SID="$sid"; "_wh_${adapter}_close" "$handle" || rc=$?; _WH_CTX_SID=""
+        if [ "$rc" -eq 0 ]; then
+          _wh_log "PRUNE closed $adapter $handle (sid=$sid)"; closed=$((closed + 1))
+        else
+          _wh_log "PRUNE close-refused $adapter $handle (sid=$sid, rc=$rc)"; new="$new$sid$nl"
+        fi ;;
+      *) new="$new$sid$nl" ;;
+    esac
+  done
+  if ( umask 077; mkdir -p "$(_wh_state_dir)" ) 2>/dev/null; then printf '%s' "$new" > "$ledger" 2>/dev/null || true; fi
+  echo "$closed"
   return 0
 }
 
@@ -1546,43 +2111,9 @@ _wh_record_write() {
 # or by wh_prune_orphans once the sid has been absent from the live set on two ticks
 # (_wh_tombstone_gc, round 4).
 
-# _wh_record_drop_sid <sid> — remove that sid's record AND tombstone (idempotent).
-_wh_record_drop_sid() {
-  _wh_safe_sid "${1:-}" || return 0
-  rm -f "$(_wh_state_dir)/$1.rec" "$(_wh_state_dir)/$1.closed" 2>/dev/null || true
-}
 
-# _wh_record_tombstone_sid <sid> — turn the live record into the tombstone (idempotent).
-_wh_record_tombstone_sid() {
-  local dir
-  _wh_safe_sid "${1:-}" || return 0
-  dir=$(_wh_state_dir)
-  [ -f "$dir/$1.rec" ] && [ ! -L "$dir/$1.rec" ] && mv -f "$dir/$1.rec" "$dir/$1.closed" 2>/dev/null
-  return 0
-}
 
-# _wh_record_tombstone_handle <adapter> <host_id> — tombstone every live record naming that pair.
-_wh_record_tombstone_handle() {
-  local adapter="$1" handle="$2" f
-  [ -n "$handle" ] || return 0
-  for f in "$(_wh_state_dir)"/*.rec; do
-    [ -e "$f" ] || continue
-    _wh_record_read "$f" || continue
-    [ "$_WH_REC_ADAPTER" = "$adapter" ] && [ "$_WH_REC_HANDLE" = "$handle" ] \
-      && mv -f "$f" "${f%.rec}.closed" 2>/dev/null
-  done
-  return 0
-}
 
-# _wh_record_handle_for <adapter> <sid> — print the recorded host_id when <sid> was opened
-# by <adapter>; print nothing otherwise. Always 0 (lookup semantics).
-_wh_record_handle_for() {
-  local adapter="$1" sid="${2:-}"
-  _wh_safe_sid "$sid" || return 0
-  _wh_record_read "$(_wh_state_dir)/$sid.rec" || return 0
-  [ "$_WH_REC_ADAPTER" = "$adapter" ] && printf '%s' "$_WH_REC_HANDLE"
-  return 0
-}
 
 # _wh_resolve <sid|host_id> — the adapter for a verb about ONE session: an explicit,
 # registered AIGENTRY_WORKSPACE_HOST wins; else the record (by sid, then by host_id);
@@ -1591,21 +2122,28 @@ _wh_record_handle_for() {
 # host_id when a record matched, else empty). Runs in the caller's shell.
 _wh_resolve() {
   local key="${1:-}" pref="${AIGENTRY_WORKSPACE_HOST:-}" f sid
-  _WH_RES_HANDLE=""
+  _WH_RES_HANDLE=""; _WH_RES_SID=""; _WH_RES_ATTEMPT=""; _WH_RES_STATE=""
+  if [ -n "$key" ]; then
+    if _wh_record_load_sid "$key"; then :
+    else
+      _wh_record_clear
+      for f in "$(_wh_state_dir)"/*.rec "$(_wh_state_dir)"/*.closed; do
+        [ -e "$f" ] || continue
+        _wh_record_read "$f" || continue
+        [ "$_WH_REC_HANDLE" = "$key" ] && break
+        _wh_record_clear
+      done
+    fi
+    if [ -n "$_WH_REC_ADAPTER" ]; then
+      _WH_RES_HANDLE="$_WH_REC_HANDLE"; _WH_RES_SID="$_WH_REC_SID"
+      _WH_RES_ATTEMPT="$_WH_REC_ATTEMPT"; _WH_RES_STATE="$_WH_REC_STATE"
+    fi
+  fi
   if [ -n "$pref" ] && _wh_is_registered "$pref"; then
     _WH_ADAPTER="$pref"; _WH_FROM=env; return 0
   fi
-  if [ -n "$key" ]; then
-    if _wh_safe_sid "$key" && { _wh_record_read "$(_wh_state_dir)/$key.rec" \
-         || _wh_record_read "$(_wh_state_dir)/$key.closed"; }; then
-      _WH_ADAPTER="$_WH_REC_ADAPTER"; _WH_FROM=record; _WH_RES_HANDLE="$_WH_REC_HANDLE"; return 0
-    fi
-    for f in "$(_wh_state_dir)"/*.rec "$(_wh_state_dir)"/*.closed; do
-      [ -e "$f" ] || continue
-      _wh_record_read "$f" || continue
-      [ "$_WH_REC_HANDLE" = "$key" ] || continue
-      _WH_ADAPTER="$_WH_REC_ADAPTER"; _WH_FROM=record; _WH_RES_HANDLE="$_WH_REC_HANDLE"; return 0
-    done
+  if [ -n "$_WH_RES_SID$_WH_RES_HANDLE" ] && [ -n "$_WH_REC_ADAPTER" ]; then
+    _WH_ADAPTER="$_WH_REC_ADAPTER"; _WH_FROM=record; return 0
   fi
   _WH_ADAPTER=$(_wh_adapter); _WH_FROM=default
   sid=$(printf '%s' "$key" | LC_ALL=C tr -d '\000-\037\177')
@@ -1643,13 +2181,60 @@ wh_open() {
     _wh_log "$adapter wh_open: UNSUPPORTED — no _wh_${adapter}_open spawn adapter registered (#608: cmux/warp/aterm/tmux/wezterm/iterm/headless migrated)"
     return 64
   fi
-  # task 1304 D2: the handle is captured so the adapter can be recorded for this sid; it
-  # is printed exactly as the adapter printed it (one line), and only after success.
-  local out rc nl=$'\n'
+  # task 1304 r5 (F06): the attempt is recorded BEFORE anything is spawned, and the open
+  # reports success only after the completed record is stored. The adapter's stdout is
+  # printed exactly as before; an adapter may name the adapter/handle that really hosts
+  # the worker (the fallback's tmux, F07) and its object identity in the ident file.
+  local sid="${1:-}" out rc nl=$'\n' line k v radapter handle enc
+  if ! enc=$(_wh_rec_enc "$sid"); then
+    echo "ERR open: the sid cannot name a record ([A-Za-z0-9][A-Za-z0-9._-]{0,199}, upper case counts twice up to 240) — nothing was opened" >&2
+    return 2
+  fi
+  _WH_ATTEMPT=$(_wh_new_attempt)
+  if ! _wh_record_store "$sid" "$_WH_ATTEMPT" pending "$adapter" ""; then
+    echo "ERR open: the adapter record for $sid could not be written (state dir $(_wh_state_dir | sed 's|^'"$HOME"'|~|')) — nothing was opened" >&2
+    return 2
+  fi
+  _WH_IDENT_FILE="$(_wh_state_dir)/.ident.$enc.$$"
+  : > "$_WH_IDENT_FILE" 2>/dev/null || _WH_IDENT_FILE=""
   out=$("_wh_${adapter}_open" "$@"); rc=$?
+  if [ "$rc" -ne 0 ]; then
+    [ -n "$out" ] && printf '%s\n' "$out"
+    _wh_record_abandon "$sid" "$_WH_ATTEMPT"
+    [ -n "$_WH_IDENT_FILE" ] && rm -f "$_WH_IDENT_FILE"
+    _WH_IDENT_FILE=""
+    return "$rc"
+  fi
+  radapter="$adapter"; handle="${out##*"$nl"}"
+  if [ -n "$_WH_IDENT_FILE" ]; then
+    while IFS= read -r line || [ -n "$line" ]; do
+      k="${line%%=*}"; v="${line#*=}"
+      case "$k" in adapter) _wh_is_registered "$v" && radapter="$v" ;; handle) [ -n "$v" ] && handle="$v" ;; esac
+    done < "$_WH_IDENT_FILE"
+  fi
+  if ! _wh_record_store "$sid" "$_WH_ATTEMPT" open "$radapter" "$handle" "$_WH_IDENT_FILE"; then
+    echo "ERR open: $sid was spawned (adapter=$radapter handle=$handle) but its record could not be completed — no handle is returned; the surface cannot be proven ours later, close it by hand" >&2
+    [ -n "$_WH_IDENT_FILE" ] && rm -f "$_WH_IDENT_FILE"
+    _WH_IDENT_FILE=""
+    return 2
+  fi
+  [ -n "$_WH_IDENT_FILE" ] && rm -f "$_WH_IDENT_FILE"
+  _WH_IDENT_FILE=""
   [ -n "$out" ] && printf '%s\n' "$out"
-  [ "$rc" -eq 0 ] && _wh_record_write "${1:-}" "$adapter" "${out##*"$nl"}"
-  return "$rc"
+  return 0
+}
+
+# _wh_record_abandon <sid> <attempt> — remove a PENDING record of that attempt (failed open).
+_wh_record_abandon() {
+  local enc dir
+  enc=$(_wh_rec_enc "${1:-}") || return 0
+  dir=$(_wh_state_dir)
+  _wh_rec_lock "$enc" || return 0
+  if _wh_record_read "$dir/$enc.rec" && [ "$_WH_REC_ATTEMPT" = "${2:-}" ] && [ "$_WH_REC_STATE" = "pending" ]; then
+    rm -f "$dir/$enc.rec" 2>/dev/null
+  fi
+  _wh_rec_unlock "$enc"
+  return 0
 }
 
 # The verbs about ONE session resolve their adapter per session (task 1304 D2): explicit
@@ -1660,10 +2245,11 @@ wh_lookup() {
 }
 
 wh_close() {
-  local rc=0
+  local rc=0 rsid rattempt
   _wh_resolve_verb close "${1:-}"
+  rsid="$_WH_RES_SID"; rattempt="$_WH_RES_ATTEMPT"
   "_wh_${_WH_ADAPTER}_close" "$@" || rc=$?
-  [ "$rc" -eq 0 ] && _wh_record_tombstone_handle "$_WH_ADAPTER" "${1:-}"
+  [ "$rc" -eq 0 ] && [ -n "$rsid" ] && _wh_record_mutate "$rsid" "$rattempt" tombstone
   return "$rc"
 }
 
@@ -1685,9 +2271,20 @@ wh_focus() {
 # wh_prune_orphans <live_ids_csv> <protected_refs_csv> — close host workspaces
 # whose session has vanished, gated (SPEC §A). Prints count closed; always 0.
 wh_prune_orphans() {
-  local adapter rc=0; adapter=$(_wh_adapter)
-  "_wh_${adapter}_prune_orphans" "$@" || rc=$?
+  local adapter rc=0 n total=0 a; adapter=$(_wh_adapter)
+  n=$("_wh_${adapter}_prune_orphans" "$@") || rc=$?
+  case "$n" in ''|*[!0-9]*) n=0 ;; esac
+  total=$((total + n))
+  # task 1304 r5 (F08): also the adapters this layer RECORDED sessions for — a warp or tmux
+  # worker is pruned through its records even when the default adapter is cmux/headless.
+  for a in warp tmux; do
+    [ "$a" = "$adapter" ] && continue
+    n=$(_wh_recorded_prune "$a" "${1:-}" "${2:-}")
+    case "$n" in ''|*[!0-9]*) n=0 ;; esac
+    total=$((total + n))
+  done
   _wh_tombstone_gc "${1:-}"
+  echo "$total"
   return "$rc"
 }
 
@@ -1708,14 +2305,18 @@ _wh_tombstone_gc() {
   old=$(cat "$ledger" 2>/dev/null || true)
   for f in "$dir"/*.closed; do
     [ -e "$f" ] || continue
-    sid="${f##*/}"; sid="${sid%.closed}"
-    _wh_safe_sid "$sid" || continue
+    _wh_record_read "$f" || continue
+    sid="$_WH_REC_SID"
+    [ -n "$sid" ] || { sid="${f##*/}"; sid="${sid%.closed}"; }
     case ",$live_csv," in *",$sid,"*) continue ;; esac
     case "$nl$old$nl" in
       *"$nl$sid$nl"*)
         if [ "$dry" = "1" ]; then
           _wh_log "PRUNE would-remove tombstone sid=$sid"
           new="$new$sid$nl"
+        elif [ -n "$_WH_REC_ATTEMPT" ]; then
+          _wh_record_mutate "$sid" "$_WH_REC_ATTEMPT" drop
+          _wh_log "PRUNE removed tombstone sid=$sid (absent from the live set on two ticks)"
         elif rm -f "$f" 2>/dev/null; then
           _wh_log "PRUNE removed tombstone sid=$sid (absent from the live set on two ticks)"
         else
@@ -1755,7 +2356,11 @@ wh_read_screen() {
   if [ -z "$handle" ] && declare -F "_wh_${_WH_ADAPTER}_lookup" >/dev/null 2>&1; then
     handle=$("_wh_${_WH_ADAPTER}_lookup" "$key" 2>/dev/null)
   fi
+  _WH_CTX_SID="$_WH_RES_SID"
   "_wh_${_WH_ADAPTER}_read_screen" "${handle:-$key}"
+  local rc=$?
+  _WH_CTX_SID=""
+  return "$rc"
 }
 
 # wh_agent_meta_{caps,set,clear} — #1162 G2c per-surface agent metadata; see the
@@ -1778,8 +2383,10 @@ wh_agent_meta_clear() { _wh_agent_meta_dispatch clear "$@"; }
 # task 1304 D2: ONE resolution for both halves — the adapter that opened <sid> both looks
 # it up and closes it — and the record goes once the session is released or unmapped.
 wh_close_for_sid() {
-  local sid="$1" info="${2:-}" host_id rc=0 lrc=0
+  local sid="$1" info="${2:-}" host_id rc=0 lrc=0 rattempt rstate radapter="" ref
   _wh_resolve_verb lookup "$sid"
+  rattempt="$_WH_RES_ATTEMPT"; rstate="$_WH_RES_STATE"
+  [ -n "$_WH_RES_SID" ] && radapter="$_WH_REC_ADAPTER"
   host_id=$("_wh_${_WH_ADAPTER}_lookup" "$sid" "$info") || lrc=$?
   # task 1304 r3: a lookup that FAILED is not "no mapping" — nothing was closed, say so.
   if [ "$lrc" -ne 0 ]; then
@@ -1787,11 +2394,25 @@ wh_close_for_sid() {
     return 1
   fi
   if [ -z "$host_id" ]; then
-    _wh_record_drop_sid "$sid"
+    # r6 (F01, Q1-B): a cmux workspace titled with a sid this layer never recorded is not
+    # closed by the layer — refused (labelled, rc 1) so it is never reported as cleaned.
+    if [ "$_WH_ADAPTER" = "cmux" ] && [ -z "$radapter" ]; then
+      ref=$(_wh_cmux_list_titles | awk -F'\t' -v s="$sid" '$2==s {print $1; exit}')
+      if [ -n "$ref" ]; then
+        _wh_log "close-for-sid REFUSED: cmux workspace $ref is titled $sid, but no record of this layer and no telepty binding proves it is this session's — nothing was closed; an operator must close it by hand: cmux close-workspace --workspace $ref (wh_close_refused=unproven wh_close_category=close-refused)"
+        return 1
+      fi
+    fi
+    # nothing mapped: drop this attempt's record/tombstone (never a pending open's), and
+    # only when the record names the adapter that answered (r6: a cmux-forced close never
+    # drops a warp record's tombstone)
+    [ "$rstate" = "pending" ] || [ "$radapter" != "$_WH_ADAPTER" ] || _wh_record_mutate "$sid" "$rattempt" drop
     return 0
   fi
   declare -F "_wh_${_WH_ADAPTER}_close" >/dev/null 2>&1 || _wh_resolve_verb close "$host_id"
+  _WH_CTX_SID="$sid"; _WH_CTX_INFO="$info"
   "_wh_${_WH_ADAPTER}_close" "$host_id" || rc=$?
-  [ "$rc" -eq 0 ] && _wh_record_tombstone_sid "$sid"
+  _WH_CTX_SID=""; _WH_CTX_INFO=""
+  [ "$rc" -eq 0 ] && _wh_record_mutate "$sid" "$rattempt" tombstone
   return "$rc"
 }

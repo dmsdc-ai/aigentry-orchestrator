@@ -42,12 +42,15 @@ WEZ_LOG="$T_TMP/wezterm.log"
 TMUX_LOG="$T_TMP/tmux.log"
 OSA_LOG="$T_TMP/osa.log"
 
-mk_stub() { # <name> <log-or-empty>  → records argv (and stdin if log set), exit $RC.
-  local name="$1" log="${2:-}"
+mk_stub() { # <name> <log-or-empty>  → records argv, exit $RC. Only osascript (the iTerm
+  # AppleScript arrives on its stdin heredoc) also records stdin; every argv-only recorder
+  # reads nothing, so an inherited open stdin can never block it (N01).
+  local name="$1" log="${2:-}" drain=": no stdin"
+  [ "$name" = osascript ] && drain='cat >> "'"${log:-/dev/null}"'" 2>/dev/null || true'
   cat > "$STUB_BIN/$name" <<EOF
 #!/usr/bin/env bash
 printf '%s\n' "$name \$*" >> "${log:-/dev/null}"
-cat >> "${log:-/dev/null}" 2>/dev/null || true
+$drain
 exit \${STUB_RC:-0}
 EOF
   chmod +x "$STUB_BIN/$name"

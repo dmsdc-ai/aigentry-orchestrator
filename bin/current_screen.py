@@ -155,8 +155,11 @@ ADAPTERS: dict[str, Callable[[dict[str, Any]], str]] = {"cmux": cmux_screen}
 def recorded_adapter(sid: str) -> str | None:
     """The adapter that opened `sid`, from the layer's record; None when there is none.
 
-    The record is data: one `v1<TAB>adapter<TAB>host_id` line, read without following a
-    symlink, never executed. Anything malformed is treated as absent.
+    The record is data, read without following a symlink and never executed: a v2 record
+    (task 1304 r5) is `v2` plus key=value lines and is accepted only when its `sid=` is
+    exactly `sid`; a v1 record is one `v1<TAB>adapter<TAB>host_id` line. The file name is
+    the layer's case-independent encoding (each upper-case letter X written "=x"), so two
+    sids that differ only in case never share a record. Anything malformed is absent.
 
     No file name is composed from the sid: the state directory is opened once as a
     directory, its entries are LISTED, and only the entry whose name equals the expected
@@ -172,7 +175,9 @@ def recorded_adapter(sid: str) -> str | None:
     if (o_directory is None or o_nofollow is None or os.open not in os.supports_dir_fd
             or os.scandir not in os.supports_fd):
         return None
-    want = sid + ".rec"
+    want = "".join("=" + c.lower() if "A" <= c <= "Z" else c for c in sid) + ".rec"
+    if len(want) > 244:
+        return None
     root = os.environ.get("AIGENTRY_WH_STATE_DIR") or os.path.join(
         os.path.expanduser("~"), ".aigentry", "workspace-host")
     raw = b""
@@ -199,9 +204,18 @@ def recorded_adapter(sid: str) -> str | None:
     if len(raw) > 4096:
         return None
     try:
-        fields = raw.decode("utf-8").split("\n", 1)[0].split("\t")
+        lines = raw.decode("utf-8").split("\n")
     except UnicodeError:
         return None
+    if lines[0] == "v2":
+        kv = dict(line.split("=", 1) for line in lines[1:] if "=" in line)
+        adapter = kv.get("adapter", "")
+        if (kv.get("sid") != sid or not kv.get("attempt")
+                or kv.get("state") not in ("pending", "open")
+                or RECORD_ADAPTER.fullmatch(adapter) is None):
+            return None
+        return adapter
+    fields = lines[0].split("\t")
     if (len(fields) != 3 or fields[0] != "v1" or not fields[2]
             or RECORD_ADAPTER.fullmatch(fields[1]) is None):
         return None
@@ -211,20 +225,25 @@ def recorded_adapter(sid: str) -> str | None:
 def layer_screen(sid: str, adapter: str) -> str:
     """The current viewport through `wh-cli.sh read-screen` (tmux capture-pane for warp/tmux).
 
-    Exit 20 is the layer saying this adapter has no screen reader: readiness cannot be
-    attested, and the reason names the adapter so dispatch can stop at once.
+    Task 1304 r5 (F09): ONE resolution for the bound session. The adapter this reader
+    already took from the record is handed to the door explicitly, so an ambient
+    AIGENTRY_WORKSPACE_HOST (or a record change between the two reads) cannot re-route the
+    read. Exit 20 is accepted as "this adapter has no screen reader" ONLY when its labelled
+    line names that same adapter; anything else is an ordinary, retryable read failure.
     """
+    child_env = dict(os.environ, AIGENTRY_WORKSPACE_HOST=adapter)
     try:
         result = subprocess.run(["bash", WH_CLI, "read-screen", sid], stdin=subprocess.DEVNULL,
-                                capture_output=True, timeout=COMMAND_TIMEOUT_SECONDS, check=False)
+                                capture_output=True, timeout=COMMAND_TIMEOUT_SECONDS, check=False,
+                                env=child_env)
     except subprocess.TimeoutExpired:
         raise ScreenUnavailable("current-screen command timed out") from None
     except OSError:
         raise ScreenUnavailable("current-screen command unavailable") from None
     if result.returncode == LAYER_UNSUPPORTED:
-        named = re.search(rb"adapter=([a-z]{1,32})", result.stdout)
-        name = named.group(1).decode("ascii") if named else adapter
-        raise ScreenUnavailable(f"READINESS_UNATTESTABLE adapter={name}")
+        if result.stdout.strip() == f"read_screen unsupported adapter={adapter}".encode("ascii"):
+            raise ScreenUnavailable(f"READINESS_UNATTESTABLE adapter={adapter}")
+        raise ScreenUnavailable("current-screen command failed")
     if result.returncode:
         raise ScreenUnavailable("current-screen command failed")
     if len(result.stdout) > MAX_RESPONSE_BYTES:

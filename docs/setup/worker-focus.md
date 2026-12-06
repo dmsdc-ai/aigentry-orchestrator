@@ -118,9 +118,26 @@ alike; macOS Accessibility is used only to raise the window for focus (exact tit
   shells and launchd do not carry it, so pin a machine's terminal with
   `AIGENTRY_WORKSPACE_HOST=warp` in the controller's environment.
 - Each spawn records its adapter in `~/.aigentry/workspace-host/<sid>.rec`
-  (`AIGENTRY_WH_STATE_DIR` overrides the directory), so later close, liveness and focus
-  calls reach the right terminal without the override. A session without a record keeps
-  the old rule (cmux if installed, else headless), and a line on stderr says so.
+  (`AIGENTRY_WH_STATE_DIR` overrides the directory; an upper-case letter `X` in the sid is
+  written `=x` in the file name). Later close, liveness and focus calls therefore reach the
+  right terminal without the override. The record is written before anything is spawned,
+  and a spawn whose record cannot be written fails. A session without a record keeps the
+  old rule (cmux if installed, else headless), and a line on stderr says so.
+- A Warp or tmux worker is acted on only with proof. The record holds the tmux socket,
+  the server's pid and start time, the session, window and pane ids, and a marker
+  (`@aigentry_attempt`) that the spawn set on the tmux object itself. Close, prune, alive
+  and the screen read check all of these first:
+  - a session that merely has our name is never killed, pruned or read;
+  - an open never takes over an existing session of the same name;
+  - after a tmux server restart, close refuses and alive answers "unknown".
+  The Warp tab's command only attaches to the session the spawn created.
+- A cmux workspace is closed or pruned only with proof as well. A cmux spawn records the
+  workspace and surface ids `cmux tree` reports for it; if they cannot be read, the spawn
+  still succeeds and says so once on stderr. Without those ids, a close needs telepty's
+  workspace and surface for the session, checked with `cmux tree`, and the surface's tty
+  must match the session owner's. A workspace that only carries the session's title is
+  never closed by the layer. The refusal line names the `cmux close-workspace` command an
+  operator runs by hand.
 - Warp has no sidebar, so status pills are a no-op there.
 - A worker hosted outside cmux never gets the controller's terminal identity. Every
   non-cmux spawn starts the worker through a small `/bin/sh` prefix that unsets every

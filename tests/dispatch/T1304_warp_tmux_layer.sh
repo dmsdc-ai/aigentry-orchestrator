@@ -1,30 +1,32 @@
 #!/usr/bin/env bash
 # T1304 — task 1304 ADR phase A, through the Workspace Host layer and its door
 # bin/wh-cli.sh: Warp shows, tmux controls; the adapter follows the session; read_screen.
+# Round 5: the layer creates the worker's tmux session DETACHED, marks it with the open's
+# attempt id and records its identity; every later verb proves it before acting.
 #
-#   A) the tab config Warp is handed is the DOCUMENTED schema (top-level name/title, one
-#      [[panes]] with id, type="terminal", directory, commands), its values TOML basic
-#      strings that survive a cwd with a space, an apostrophe, a double quote, a
-#      backslash and Hangul; commands[0], unescaped and run by bash exactly as Warp's
-#      shell would, invokes `tmux new-session -A -s <name> -c <cwd> <wrapper>` with that
-#      EXACT argv, and the wrapper starts `telepty allow` for this sid in that cwd.
+#   A) the tab config is the DOCUMENTED schema (name/title, one [[panes]] with id,
+#      type="terminal", directory, commands) with values that survive a cwd with a space,
+#      an apostrophe, a double quote, a backslash and Hangul; the layer ran exactly
+#      `tmux new-session -d -s <name> -c <cwd> -P -F <identity format> <wrapper>`; the
+#      wrapper started `telepty allow` for this sid in that cwd; commands[0] is the single
+#      `exec <tmux> -S <socket> attach-session -t <$N>` line; the record holds the identity.
 #   B) forced warp with NO tmux fails at once: exit 2, one line naming tmux and
 #      AIGENTRY_WORKSPACE_HOST, and nothing left behind (no tab config, no record, the
 #      opener never called).
 #   C) a session opened as warp is closed by `wh-cli.sh close-for-sid <sid>` with NO
-#      environment override while a cmux is on PATH: the warp close ran (tmux
-#      kill-session; tab config and record removed) and cmux was never touched.
-#   D) read_screen: warp and tmux read through `tmux capture-pane -p`, by sid and by
-#      handle; an adapter without a reader answers 20 with one labelled line.
-#   E) warp alive / list / prune on tmux; headless alive is INDETERMINATE→alive.
+#      environment override while a cmux is on PATH: the proven session was killed, its
+#      tab config removed, its record tombstoned; cmux was never touched.
+#   D) read_screen: warp and tmux read the RECORDED pane through `tmux capture-pane -p`,
+#      by sid and by handle; an adapter without a reader answers 20 with one labelled line.
+#   E) warp alive / list / prune over the records; headless alive is INDETERMINATE→alive.
 #   F) detection: TERM_PROGRAM=WarpTerminal selects warp for spawn; the lifecycle auto
 #      rule still never picks warp without a record.
 #   G) the door loads platform.sh: a forced tmux open THROUGH wh-cli.sh works and returns
 #      the window id, whose record makes the later verbs address that window.
 #
-# Hermetic: tmux, open/xdg-open, osascript and cmux are stubs on PATH; telepty is the
-# suite stub (registry) plus a probe for the worker wrapper. No Warp, no tmux server, no
-# terminal, no daemon. State under $T_TMP only (lib.sh sets AIGENTRY_WH_STATE_DIR).
+# Hermetic: tests/dispatch/stubs/tmux models the tmux server; the Warp opener runs the tab
+# command; telepty is the suite stub plus a probe for the worker wrapper; cmux and
+# osascript are recorders. No Warp, no tmux server, no terminal, no daemon.
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd -P)"
 source "$HERE/lib.sh"
@@ -40,104 +42,14 @@ export AIGENTRY_WARP_TAB_CONFIG_DIR="$T_TMP/tab_configs"
 export AIGENTRY_WARP_SURFACE_DIR="$T_TMP/warp-surfaces"
 export WARP_READY_TIMEOUT_MS=3000 WARP_READY_INTERVAL_MS=20
 STATE="$AIGENTRY_WH_STATE_DIR"
-export TMUX_STUB_STATE="$T_TMP/tmux"; mkdir -p "$TMUX_STUB_STATE/s" "$TMUX_STUB_STATE/w"
+t_stub_tmux
+t_warp_opener
 export TMUX_STUB_SCREEN="$T_TMP/screen-fixture.txt"
-export OPEN_LOG="$T_TMP/open.log"; : > "$OPEN_LOG"
-export WARP_KEEP="$T_TMP/kept-tab-config.toml"
 CMUX_LOG="$T_TMP/cmux.log"; : > "$CMUX_LOG"
 OSA_LOG="$T_TMP/osa.log"; : > "$OSA_LOG"
 PROBE_DIR="$T_TMP/probe"; mkdir -p "$PROBE_DIR"
 export TMUX_STUB_PROBE="$PROBE_DIR"
 export PROBE_LOG="$T_TMP/probe.log"; : > "$PROBE_LOG"
-
-# ── TOML reader for the tab config: tomllib when Python has it (3.11+); else a strict
-# reader of the documented subset, whose values are JSON-compatible basic strings. ──
-TOML_PY="$T_TMP/tab-config.py"
-cat > "$TOML_PY" <<'EOF'
-import json, re, sys
-mode, path = sys.argv[1], sys.argv[2]
-text = open(path, encoding="utf-8").read()
-if re.search(r"^\s*\[\[tabs\]\]", text, re.M):
-    sys.exit("tab config still carries the [[tabs]] schema")
-try:
-    import tomllib
-    doc, parser = tomllib.loads(text), "tomllib"
-except ModuleNotFoundError:
-    doc, parser, cur = {}, "subset", None
-    cur = doc
-    for line in text.splitlines():
-        s = line.strip()
-        if not s or s.startswith("#"):
-            continue
-        if s == "[[panes]]":
-            cur = {}
-            doc.setdefault("panes", []).append(cur)
-            continue
-        m = re.fullmatch(r'([A-Za-z_]+) = ("(?:[^"\\]|\\.)*"|\[("(?:[^"\\]|\\.)*")\])', line)
-        if m is None:
-            sys.exit("line outside the documented subset: " + line)
-        cur[m.group(1)] = json.loads(m.group(2))
-if mode == "command":
-    sys.stdout.write(doc["panes"][0]["commands"][0])
-else:
-    print(json.dumps({"parser": parser, "doc": doc}, ensure_ascii=False))
-EOF
-
-# ── stub tmux: sessions and windows are files; answers the way tmux 3 does ──────────
-cat > "$STUB_BIN/tmux" <<'EOF'
-#!/usr/bin/env bash
-st="${TMUX_STUB_STATE:?}"
-printf '%s\n' "tmux $*" >> "$st/log"
-[ -n "${TMUX_STUB_ANSWER:-}" ] && { echo "$TMUX_STUB_ANSWER" >&2; exit 1; }
-verb="${1:-}"; [ $# -gt 0 ] && shift
-t=""; prev=""; for a in "$@"; do [ "$prev" = -t ] && t="$a"; prev="$a"; done
-n="${t#=}"; n="${n%:}"
-case "$verb" in
-  new-session)
-    printf '%s\0' "$verb" "$@" > "$st/new-session.argv"
-    name=""; dir=""; cmd=""
-    while [ $# -gt 0 ]; do case "$1" in -A) shift;; -s) name="$2"; shift 2;; -c) dir="$2"; shift 2;; *) cmd="$1"; shift;; esac; done
-    : > "$st/s/$name"
-    # Real tmux runs the command through a shell in -c's directory. So does this.
-    ( cd "$dir" && PATH="${TMUX_STUB_PROBE:?}:$PATH" bash -c "$cmd" ) >> "$st/run.log" 2>&1 || true
-    exit 0 ;;
-  has-session)  [ -e "$st/s/$n" ] && exit 0; echo "can't find session: $n" >&2; exit 1 ;;
-  kill-session) [ -e "$st/s/$n" ] && { rm -f "$st/s/$n"; exit 0; }; echo "can't find session: $n" >&2; exit 1 ;;
-  list-sessions)
-    out=$(ls "$st/s")
-    [ -n "$out" ] || { echo "no server running on /tmp/tmux-stub/default" >&2; exit 1; }
-    printf '%s\n' "$out" ;;
-  capture-pane)
-    case "$n" in
-      @*) [ -e "$st/w/$n" ] || { echo "can't find window: $n" >&2; exit 1; } ;;
-      *)  [ -e "$st/s/$n" ] || { echo "can't find session: $n" >&2; exit 1; } ;;
-    esac
-    cat "${TMUX_STUB_SCREEN:?}" ;;
-  new-window)
-    i=$(( $(cat "$st/wn" 2>/dev/null || echo 40) + 1 )); echo "$i" > "$st/wn"
-    : > "$st/w/@$i"; echo "@$i" ;;
-  list-windows) ls "$st/w" ;;
-  kill-window)  [ -e "$st/w/$n" ] && { rm -f "$st/w/$n"; exit 0; }; echo "can't find window: $n" >&2; exit 1 ;;
-esac
-exit 0
-EOF
-
-# ── the Warp deeplink handoff: read the tab config, run commands[0] like Warp ───────
-for opener in open xdg-open; do
-  cat > "$STUB_BIN/$opener" <<EOF
-#!/usr/bin/env bash
-printf '%s\n' "\$*" >> "\$OPEN_LOG"
-name="\${1##*/}"
-toml="\$AIGENTRY_WARP_TAB_CONFIG_DIR/\$name.toml"
-[ -f "\$toml" ] || exit 1
-cp "\$toml" "\$WARP_KEEP"
-cmd=\$(python3 "$TOML_PY" command "\$toml") || exit 1
-bash -c "\$cmd" >> "$T_TMP/opener-run.log" 2>&1 || true
-exit 0
-EOF
-done
-
-# ── the worker wrapper's telepty (a probe), a tripwire cmux, an osascript recorder ──
 cat > "$PROBE_DIR/telepty" <<'EOF'
 #!/usr/bin/env bash
 printf 'telepty %s pwd=%s\n' "$*" "$PWD" >> "${PROBE_LOG:?}"
@@ -149,15 +61,19 @@ exit 0
 EOF
 cat > "$STUB_BIN/osascript" <<EOF
 #!/usr/bin/env bash
-printf '%s\n' "\$*" >> "$OSA_LOG"; cat >/dev/null 2>&1 || true; exit 1
+printf '%s\n' "\$*" >> "$OSA_LOG"; exit 1
 EOF
-chmod +x "$STUB_BIN/tmux" "$STUB_BIN/open" "$STUB_BIN/xdg-open" "$PROBE_DIR/telepty" \
-  "$STUB_BIN/cmux" "$STUB_BIN/osascript"
+chmod +x "$PROBE_DIR/telepty" "$STUB_BIN/cmux" "$STUB_BIN/osascript"
 export CMUX="$STUB_BIN/cmux"
+SOCK="$TMUX_STUB_STATE/default.sock"
+FMT='#{socket_path}|#{pid}|#{start_time}|#{session_id}|#{window_id}|#{pane_id}|#{@aigentry_attempt}|#{session_attached}'
+SCRUB=$("$BASH_BIN" -c '. "$1"; _wh_foreign_env_scrub tmux' _ "$LIB")
 
-cli() { "$BASH_BIN" "$CLI" "$@"; }
+cli() { "$BASH_BIN" "$CLI" "$@" </dev/null; }
+rec_has() { grep -qxF "$2" "$STATE/$1.rec" 2>/dev/null; }
+has_session() { tmux list-sessions 2>/dev/null | grep -qxF "$1"; }
 
-# ════ A) tab config shape + commands[0] argv ════════════════════════════════════════
+# ════ A) tab config shape + the layer's exact new-session argv ═══════════════════════
 SID="t1304.w1"                                  # a '.' exercises the tmux name mapping
 NAME="aigentry-warp-t1304%2Ew1"
 MARK="telepty::$SID"
@@ -167,66 +83,65 @@ set +e
 OUT=$(AIGENTRY_WORKSPACE_HOST=warp cli open "$SID" "$CWD" "claude --x" 2>"$T_TMP/a.err"); RC=$?
 set -e
 [ "$RC" -eq 0 ] || fail "A: warp open rc=$RC want 0. stderr:
-$(cat "$T_TMP/a.err")
-opener run:
-$(cat "$T_TMP/opener-run.log" 2>/dev/null)"
+$(cat "$T_TMP/a.err")"
 [ "$OUT" = "$MARK" ] || fail "A: stdout='$OUT' want '$MARK'"
-grep -qxF "warp://tab_config/telepty-$SID" "$OPEN_LOG" || fail "A: the deeplink was not issued for this sid: $(cat "$OPEN_LOG")"
-
-python3 - "$TOML_PY" "$WARP_KEEP" "$CWD" "$MARK" <<'PY' || fail "A: the tab config is not the documented schema (see above). TOML:
-$(cat "$WARP_KEEP")"
-import json, subprocess, sys
-helper, path, cwd, mark = sys.argv[1:5]
-out = subprocess.run([sys.executable, helper, "shape", path], capture_output=True, text=True)
-if out.returncode:
-    sys.exit(out.stderr or out.stdout)
-doc = json.loads(out.stdout)["doc"]
+grep -qxF "warp://tab_config/telepty-$SID" "$T_TMP/opener-calls.log" || fail "A: the deeplink was not issued for this sid"
+KEPT="$T_TMP/kept-tab-config.toml"
+python3 - "$KEPT" "$CWD" "$MARK" "$SOCK" <<'PY' || fail "A: the tab config is not the documented schema / attach line (see above). TOML:
+$(cat "$KEPT")"
+import json, re, sys
+path, cwd, mark, sock = sys.argv[1:5]
+text = open(path, encoding="utf-8").read()
+if re.search(r"^\s*\[\[tabs\]\]", text, re.M):
+    sys.exit("old [[tabs]] schema")
+try:
+    import tomllib
+    doc = tomllib.loads(text)
+except ModuleNotFoundError:
+    doc, cur = {}, None
+    cur = doc
+    for line in text.splitlines():
+        s = line.strip()
+        if not s or s.startswith("#"):
+            continue
+        if s == "[[panes]]":
+            cur = {}; doc.setdefault("panes", []).append(cur); continue
+        m = re.fullmatch(r'([A-Za-z_]+) = ("(?:[^"\\]|\\.)*"|\[("(?:[^"\\]|\\.)*")\])', line)
+        if m is None:
+            sys.exit("line outside the documented subset: " + line)
+        cur[m.group(1)] = json.loads(m.group(2))
 problems = []
-if set(doc) != {"name", "title", "panes"}:
-    problems.append(f"top-level keys {sorted(doc)} != name/title/panes")
-if doc.get("name") != mark or doc.get("title") != mark:
-    problems.append(f"name/title {doc.get('name')!r}/{doc.get('title')!r} != {mark!r}")
-panes = doc.get("panes")
-if not isinstance(panes, list) or len(panes) != 1:
-    problems.append(f"want exactly one [[panes]] table, got {panes!r}")
+if set(doc) != {"name", "title", "panes"}: problems.append(f"top-level keys {sorted(doc)}")
+if doc.get("name") != mark or doc.get("title") != mark: problems.append("name/title != marker")
+panes = doc.get("panes") or []
+if len(panes) != 1: problems.append(f"{len(panes)} panes")
 else:
     p = panes[0]
-    if set(p) != {"id", "type", "directory", "commands"}:
-        problems.append(f"pane keys {sorted(p)} != id/type/directory/commands")
-    if not isinstance(p.get("id"), str) or not p["id"]:
-        problems.append("pane id missing")
-    if p.get("type") != "terminal":
-        problems.append(f"pane type {p.get('type')!r}")
-    if p.get("directory") != cwd:
-        problems.append(f"directory {p.get('directory')!r} != cwd {cwd!r}")
-    if not isinstance(p.get("commands"), list) or len(p["commands"]) != 1:
-        problems.append(f"commands {p.get('commands')!r} is not one shell line")
-for x in problems:
-    print("  " + x, file=sys.stderr)
+    if set(p) != {"id", "type", "directory", "commands"}: problems.append(f"pane keys {sorted(p)}")
+    if p.get("type") != "terminal": problems.append("type")
+    if p.get("directory") != cwd: problems.append(f"directory {p.get('directory')!r}")
+    cmds = p.get("commands") or []
+    if len(cmds) != 1 or not re.fullmatch(r"exec '[^']*/tmux' -S '" + re.escape(sock) + r"' attach-session -t '\$[0-9]+'", cmds[0]):
+        problems.append(f"commands {cmds!r} is not the single exact-id attach line")
+for x in problems: print("  " + x, file=sys.stderr)
 sys.exit(1 if problems else 0)
 PY
-
-python3 - "$TMUX_STUB_STATE/new-session.argv" "$NAME" "$CWD" "$SID" <<'PY' || fail "A: commands[0] did not invoke tmux new-session with the exact argv (see above)"
+python3 - "$TMUX_STUB_STATE/argv.new-session" "$NAME" "$CWD" "$SID" "$FMT" "$SCRUB" <<'PY' || fail "A: the layer did not run tmux new-session with the exact argv (see above)"
 import sys
-path, name, cwd, sid = sys.argv[1:5]
-got = open(path, "rb").read().split(b"\0")[:-1]
-got = [g.decode("utf-8") for g in got]
-# task 1304 r3/r4: the worker command starts with the foreign-terminal scrub (host = tmux:
-# every CMUX_* goes; TMUX/TMUX_PANE stay; TERM_PROGRAM stays only if it is tmux's own).
-scrub = (r"""/bin/sh -c 'for v in $(env | sed -n "s/^\(CMUX_[A-Za-z0-9_]*\)=.*/\1/p"); do unset "$v"; done; """
-         r"""unset TELEPTY_SESSION_ID ATERM_IPC_SOCKET; [ "${TERM_PROGRAM:-}" = "tmux" ] && [ -n "tmux" ] """
-         r"""|| unset TERM_PROGRAM TERM_PROGRAM_VERSION; exec "$@"' sh""")
-want = ["new-session", "-A", "-s", name, "-c", cwd, f"{scrub} telepty allow --id '{sid}' --auto-restart claude --x"]
+path, name, cwd, sid, fmt, scrub = sys.argv[1:7]
+got = [g.decode("utf-8") for g in open(path, "rb").read().split(b"\0")[:-1]]
+want = ["new-session", "-d", "-s", name, "-c", cwd, "-P", "-F", fmt,
+        f"{scrub} telepty allow --id '{sid}' --auto-restart claude --x"]
 if got != want:
-    print(f"  got:  {got!r}\n  want: {want!r}", file=sys.stderr)
-    sys.exit(1)
+    print(f"  got:  {got!r}\n  want: {want!r}", file=sys.stderr); sys.exit(1)
 PY
 grep -qxF "telepty allow --id $SID --auto-restart claude --x pwd=$CWD" "$PROBE_LOG" \
-  || fail "A: the wrapper tmux ran did not start telepty allow for this sid in the cwd. probe log:
+  || fail "A: the worker command did not start telepty allow for this sid in the cwd. probe log:
 $(cat "$PROBE_LOG")"
-[ -e "$TMUX_STUB_STATE/s/$NAME" ] || fail "A: open returned a handle but the worker's tmux session does not exist"
-printf 'v1\twarp\t%s\n' "$MARK" > "$T_TMP/want.rec"
-cmp -s "$STATE/$SID.rec" "$T_TMP/want.rec" || fail "A: the adapter record for $SID is not 'v1<TAB>warp<TAB>$MARK': $(cat "$STATE/$SID.rec" 2>&1)"
+has_session "$NAME" || fail "A: open returned a handle but the worker's tmux session does not exist"
+for want in v2 "sid=$SID" state=open adapter=warp "handle=$MARK" "tmux_socket=$SOCK" "tmux_session=\$0" "tmux_pane=%0"; do
+  rec_has "$SID" "$want" || fail "A: the record lacks '$want': $(cat "$STATE/$SID.rec" 2>&1)"
+done
 [ -s "$OSA_LOG" ] && fail "A: an open used Accessibility: $(cat "$OSA_LOG")"
 
 # AIGENTRY_WORKER_AUTO_RESTART is honoured as cmux honours it.
@@ -241,17 +156,20 @@ AIGENTRY_WORKSPACE_HOST=warp AIGENTRY_WORKER_AUTO_RESTART=yes cli open t1304-bad
 set -e
 [ "$rc" -eq 2 ] || fail "A: an unreadable AIGENTRY_WORKER_AUTO_RESTART was not refused (rc=$rc)"
 [ -e "$AIGENTRY_WARP_TAB_CONFIG_DIR/telepty-t1304-bad.toml" ] && fail "A: a refused AUTO_RESTART still wrote a tab config"
+[ -e "$STATE/t1304-bad.rec" ] && fail "A: a refused open left a record"
 
 # ════ B) forced warp without tmux: exit 2, one line, nothing left behind ═════════════
 NOTMUX="$T_TMP/notmux-bin"; mkdir -p "$NOTMUX"
 cp "$STUB_BIN/open" "$NOTMUX/open"; cp "$STUB_BIN/xdg-open" "$NOTMUX/xdg-open"
-ln -s "$(command -v cat)" "$NOTMUX/cat"   # the registry table is printed by cat; nothing else
+for t in cat mkdir mv rm rmdir find od tr date sleep sed awk; do
+  p=$(command -v "$t" 2>/dev/null) && ln -s "$p" "$NOTMUX/$t"
+done
 BSTATE="$T_TMP/b-state"; BTC="$T_TMP/b-tab-configs"; BSURF="$T_TMP/b-surfaces"
-: > "$OPEN_LOG"
+: > "$T_TMP/opener-calls.log"
 set +e
 OUT=$(env PATH="$NOTMUX" AIGENTRY_WORKSPACE_HOST=warp AIGENTRY_WH_STATE_DIR="$BSTATE" \
         AIGENTRY_WARP_TAB_CONFIG_DIR="$BTC" AIGENTRY_WARP_SURFACE_DIR="$BSURF" \
-        "$BASH_BIN" -c '. "$1"; wh_open "$2" "$3" "claude --x"' _ "$LIB" t1304-nt "$CWD" 2>"$T_TMP/b.err"); RC=$?
+        "$BASH_BIN" -c '. "$1"; wh_open "$2" "$3" "claude --x"' _ "$LIB" t1304-nt "$CWD" 2>"$T_TMP/b.err" </dev/null); RC=$?
 set -e
 [ "$RC" -eq 2 ] || fail "B: warp open without tmux rc=$RC want 2. stderr: $(cat "$T_TMP/b.err")"
 [ -z "$OUT" ] || fail "B: a handle was printed without tmux: '$OUT'"
@@ -260,46 +178,42 @@ named=$(grep 'tmux' "$T_TMP/b.err" | grep -c 'AIGENTRY_WORKSPACE_HOST' | tr -d '
 [ "$n" = 1 ] && [ "$named" = 1 ] || fail "B: want exactly one stderr line naming tmux and AIGENTRY_WORKSPACE_HOST. stderr:
 $(cat "$T_TMP/b.err")"
 [ -e "$BTC" ] && [ -n "$(ls -A "$BTC")" ] && fail "B: a tab config was left behind: $(ls -A "$BTC")"
-[ -e "$BSTATE" ] && fail "B: the state dir (a record) was created for a failed open: $(ls -A "$BSTATE")"
+[ -n "$(ls "$BSTATE" 2>/dev/null | grep -E '\.(rec|closed)$')" ] && fail "B: a record was left for a failed open: $(ls -A "$BSTATE")"
 [ -e "$BSURF" ] && fail "B: the surface dir was created for a failed open"
-[ -s "$OPEN_LOG" ] && fail "B: the Warp deeplink was opened although tmux is missing: $(cat "$OPEN_LOG")"
+[ -s "$T_TMP/opener-calls.log" ] && fail "B: the Warp deeplink was opened although tmux is missing"
 
-# ════ C) close-for-sid with NO override, cmux on PATH: warp close ran, cmux untouched ═
-# telepty has no row for the sid (the worker is gone from the registry): the record alone
-# must carry the adapter and the handle.
+# ════ C) close-for-sid with NO override, cmux on PATH: proven close, cmux untouched ═══
 printf '%s' '[{"id":"sid-A","command":"claude","healthStatus":"CONNECTED"}]' > "$STUB_LIST_FILE"
-: > "$CMUX_LOG"; : > "$TMUX_STUB_STATE/log"
+: > "$CMUX_LOG"
 [ -f "$AIGENTRY_WARP_TAB_CONFIG_DIR/telepty-$SID.toml" ] || fail "C: precondition — the tab config of $SID is missing"
 set +e
-env -u AIGENTRY_WORKSPACE_HOST "$BASH_BIN" "$CLI" close-for-sid "$SID" >/dev/null 2>"$T_TMP/c.err"; RC=$?
+env -u AIGENTRY_WORKSPACE_HOST "$BASH_BIN" "$CLI" close-for-sid "$SID" >/dev/null 2>"$T_TMP/c.err" </dev/null; RC=$?
 set -e
 [ "$RC" -eq 0 ] || fail "C: close-for-sid rc=$RC want 0. stderr: $(cat "$T_TMP/c.err")"
-grep -qxF "tmux kill-session -t =$NAME" "$TMUX_STUB_STATE/log" || fail "C: the warp close (tmux kill-session) did not run. tmux log:
-$(cat "$TMUX_STUB_STATE/log")"
-[ -e "$TMUX_STUB_STATE/s/$NAME" ] && fail "C: the worker's tmux session is still alive"
+grep -qF "kill-session -t \$0" "$TMUX_STUB_STATE/log" || fail "C: the proven session was not killed by its id"
+has_session "$NAME" && fail "C: the worker's tmux session is still alive"
 [ -e "$AIGENTRY_WARP_TAB_CONFIG_DIR/telepty-$SID.toml" ] && fail "C: the tab config was not removed"
-[ -e "$STATE/$SID.rec" ] && fail "C: the record was not removed on close"
+[ -e "$STATE/$SID.rec" ] && fail "C: the live record was not tombstoned on close"
+[ -e "$STATE/$SID.closed" ] || fail "C: close left no tombstone"
 [ -s "$CMUX_LOG" ] && fail "C: cmux was touched for a warp session:
 $(cat "$CMUX_LOG")"
-# …and the same with telepty still listing the sid (lookup through the registry row).
 printf '%s' '[{"id":"t1304-nr","command":"claude","healthStatus":"CONNECTED"}]' > "$STUB_LIST_FILE"
-env -u AIGENTRY_WORKSPACE_HOST "$BASH_BIN" "$CLI" close-for-sid t1304-nr >/dev/null 2>"$T_TMP/c2.err" \
+env -u AIGENTRY_WORKSPACE_HOST "$BASH_BIN" "$CLI" close-for-sid t1304-nr >/dev/null 2>"$T_TMP/c2.err" </dev/null \
   || fail "C: close-for-sid (registered sid) failed: $(cat "$T_TMP/c2.err")"
-[ -e "$TMUX_STUB_STATE/s/aigentry-warp-t1304-nr" ] && fail "C: the registered warp session was not killed"
+has_session "aigentry-warp-t1304-nr" && fail "C: the registered warp session was not killed"
 [ -s "$CMUX_LOG" ] && fail "C: cmux was touched for a registered warp session: $(cat "$CMUX_LOG")"
 
 # ════ D) read_screen ═════════════════════════════════════════════════════════════════
 printf 'fixture viewport line 1\n> ready\n' > "$TMUX_STUB_SCREEN"
 AIGENTRY_WORKSPACE_HOST=warp cli open t1304-rs "$CWD" "claude --x" >/dev/null 2>"$T_TMP/d.err" \
   || fail "D: warp open for read_screen failed: $(cat "$T_TMP/d.err")"
-: > "$TMUX_STUB_STATE/log"
-got=$(env -u AIGENTRY_WORKSPACE_HOST "$BASH_BIN" "$CLI" read-screen t1304-rs 2>/dev/null) || fail "D: read-screen by sid failed"
+RS_PANE=$(sed -n 's/^tmux_pane=//p' "$STATE/t1304-rs.rec")
+got=$(env -u AIGENTRY_WORKSPACE_HOST "$BASH_BIN" "$CLI" read-screen t1304-rs 2>/dev/null </dev/null) || fail "D: read-screen by sid failed"
 [ "$got" = "$(cat "$TMUX_STUB_SCREEN")" ] || fail "D: read-screen by sid returned '$got'"
-grep -qxF "tmux capture-pane -p -t =aigentry-warp-t1304-rs:" "$TMUX_STUB_STATE/log" \
-  || fail "D: warp read-screen is not 'tmux capture-pane -p -t <session>'. log: $(cat "$TMUX_STUB_STATE/log")"
-got=$(env -u AIGENTRY_WORKSPACE_HOST "$BASH_BIN" "$CLI" read-screen "telepty::t1304-rs" 2>/dev/null) || fail "D: read-screen by handle failed"
+grep -qF "capture-pane -p -t $RS_PANE" "$TMUX_STUB_STATE/log" || fail "D: warp read-screen did not capture the RECORDED pane ($RS_PANE)"
+got=$(env -u AIGENTRY_WORKSPACE_HOST "$BASH_BIN" "$CLI" read-screen "telepty::t1304-rs" 2>/dev/null </dev/null) || fail "D: read-screen by handle failed"
 [ "$got" = "$(cat "$TMUX_STUB_SCREEN")" ] || fail "D: read-screen by handle returned '$got'"
-grep -q 'scrollback\|-S ' "$TMUX_STUB_STATE/log" && fail "D: read-screen asked tmux for scrollback: $(cat "$TMUX_STUB_STATE/log")"
+grep -q 'capture-pane.* -S ' "$TMUX_STUB_STATE/log" && fail "D: read-screen asked tmux for scrollback"
 set +e
 out=$(AIGENTRY_WORKSPACE_HOST=headless cli read-screen anything 2>/dev/null); rc=$?
 set -e
@@ -307,23 +221,24 @@ set -e
 [ "$out" = "read_screen unsupported adapter=headless" ] || fail "D: unsupported answer is not one labelled line: '$out'"
 
 # ════ G) the door loads platform.sh: forced tmux open through wh-cli.sh ═════════════
+tmux new-session -d -s ctl >/dev/null
 set +e
-TOUT=$(AIGENTRY_WORKSPACE_HOST=tmux TMUX=/tmp/t1304-fake cli open t1304-tm "$CWD" "claude --x" 2>"$T_TMP/g.err"); rc=$?
+TOUT=$(AIGENTRY_WORKSPACE_HOST=tmux TMUX="$SOCK,1,0" cli open t1304-tm "$CWD" "claude --x" 2>"$T_TMP/g.err"); rc=$?
 set -e
 [ "$rc" -eq 0 ] || fail "G: a forced tmux open through wh-cli.sh failed (rc=$rc) — platform:: not loaded? $(cat "$T_TMP/g.err")"
 case "$TOUT" in @[0-9]*) ;; *) fail "G: tmux open printed '$TOUT', want a window id" ;; esac
-printf 'v1\ttmux\t%s\n' "$TOUT" > "$T_TMP/want-tm.rec"
-cmp -s "$STATE/t1304-tm.rec" "$T_TMP/want-tm.rec" || fail "G: tmux record is not 'v1<TAB>tmux<TAB>$TOUT'"
-: > "$TMUX_STUB_STATE/log"
-got=$(env -u AIGENTRY_WORKSPACE_HOST "$BASH_BIN" "$CLI" read-screen t1304-tm 2>/dev/null) || fail "G: tmux read-screen by sid failed"
+rec_has t1304-tm adapter=tmux && rec_has t1304-tm "handle=$TOUT" && rec_has t1304-tm "tmux_window=$TOUT" \
+  || fail "G: the tmux record does not hold the window and its identity: $(cat "$STATE/t1304-tm.rec" 2>&1)"
+TM_PANE=$(sed -n 's/^tmux_pane=//p' "$STATE/t1304-tm.rec")
+got=$(env -u AIGENTRY_WORKSPACE_HOST "$BASH_BIN" "$CLI" read-screen t1304-tm 2>/dev/null </dev/null) || fail "G: tmux read-screen by sid failed"
 [ "$got" = "$(cat "$TMUX_STUB_SCREEN")" ] || fail "G: tmux read-screen returned '$got'"
-grep -qxF "tmux capture-pane -p -t $TOUT" "$TMUX_STUB_STATE/log" || fail "G: tmux read-screen did not address the window id: $(cat "$TMUX_STUB_STATE/log")"
-lk=$(env -u AIGENTRY_WORKSPACE_HOST "$BASH_BIN" "$CLI" lookup t1304-tm 2>/dev/null)
+grep -qF "capture-pane -p -t $TM_PANE" "$TMUX_STUB_STATE/log" || fail "G: tmux read-screen did not capture the recorded pane"
+lk=$(env -u AIGENTRY_WORKSPACE_HOST "$BASH_BIN" "$CLI" lookup t1304-tm 2>/dev/null </dev/null)
 [ "$lk" = "$TOUT" ] || fail "G: tmux lookup='$lk' want '$TOUT'"
-env -u AIGENTRY_WORKSPACE_HOST "$BASH_BIN" "$CLI" alive "$TOUT" 2>/dev/null || fail "G: tmux alive on a live window was not 0"
-env -u AIGENTRY_WORKSPACE_HOST "$BASH_BIN" "$CLI" close-for-sid t1304-tm 2>/dev/null || fail "G: tmux close-for-sid failed"
-grep -qxF "tmux kill-window -t $TOUT" "$TMUX_STUB_STATE/log" || fail "G: tmux close did not kill the window: $(cat "$TMUX_STUB_STATE/log")"
-[ -e "$STATE/t1304-tm.rec" ] && fail "G: tmux record not removed on close"
+env -u AIGENTRY_WORKSPACE_HOST "$BASH_BIN" "$CLI" alive "$TOUT" 2>/dev/null </dev/null || fail "G: tmux alive on a live window was not 0"
+env -u AIGENTRY_WORKSPACE_HOST "$BASH_BIN" "$CLI" close-for-sid t1304-tm 2>/dev/null </dev/null || fail "G: tmux close-for-sid failed"
+grep -qF "kill-window -t $TOUT" "$TMUX_STUB_STATE/log" || fail "G: tmux close did not kill the window"
+[ -e "$STATE/t1304-tm.rec" ] && fail "G: tmux record not tombstoned on close"
 set +e
 AIGENTRY_WORKSPACE_HOST=tmux cli alive "$TOUT" 2>/dev/null; rc=$?
 set -e
@@ -331,31 +246,31 @@ set -e
 [ -s "$CMUX_LOG" ] && fail "G: cmux was touched for a tmux session: $(cat "$CMUX_LOG")"
 
 # ════ E) warp alive / list / prune; headless alive ═══════════════════════════════════
-env -u AIGENTRY_WORKSPACE_HOST "$BASH_BIN" "$CLI" alive "telepty::t1304-rs" 2>/dev/null || fail "E: warp alive on a live session was not 0"
+env -u AIGENTRY_WORKSPACE_HOST "$BASH_BIN" "$CLI" alive "telepty::t1304-rs" 2>/dev/null </dev/null || fail "E: warp alive on a live session was not 0"
 set +e
-TMUX_STUB_ANSWER="error connecting to /tmp/tmux-stub/default (Permission denied)" \
-  env -u AIGENTRY_WORKSPACE_HOST "$BASH_BIN" "$CLI" alive "telepty::t1304-rs" 2>/dev/null; rc=$?
+TMUX_STUB_ANSWER="error connecting to $SOCK (Permission denied)" \
+  env -u AIGENTRY_WORKSPACE_HOST "$BASH_BIN" "$CLI" alive "telepty::t1304-rs" 2>/dev/null </dev/null; rc=$?
 set -e
 [ "$rc" -eq 0 ] || fail "E: a tmux that cannot answer made warp alive say gone (rc=$rc) — INV-17"
-: > "$TMUX_STUB_STATE/s/unrelated-session"
+tmux __adopt aigentry-warp-ghost                 # named like ours, never opened by the layer
 AIGENTRY_WORKSPACE_HOST=warp cli open t1304-dead "$CWD" "claude --x" >/dev/null 2>&1 || fail "E: second warp open failed"
 ids=$(AIGENTRY_WORKSPACE_HOST=warp cli list-ids 2>/dev/null | sort | tr '\n' ' ')
-[ "$ids" = "telepty::t1304-dead telepty::t1304-rs " ] || fail "E: warp list-ids='$ids' (want only the prefixed sessions, as markers)"
+[ "$ids" = "telepty::t1304-dead telepty::t1304-rs " ] || fail "E: warp list-ids='$ids' (want only the recorded, proven sessions)"
 : > "$OSA_LOG"
 c1=$(AIGENTRY_WORKSPACE_HOST=warp cli prune-orphans "t1304-rs,sid-A" "" 2>/dev/null)
 [ "$c1" = "0" ] || fail "E: prune tick 1 closed $c1 (seen-twice debounce: want 0)"
-[ -e "$TMUX_STUB_STATE/s/aigentry-warp-t1304-dead" ] || fail "E: prune tick 1 closed a first-sighting candidate"
+has_session "aigentry-warp-t1304-dead" || fail "E: prune tick 1 closed a first-sighting candidate"
 c2=$(AIGENTRY_WORKSPACE_HOST=warp cli prune-orphans "t1304-rs,sid-A" "" 2>/dev/null)
 [ "$c2" = "1" ] || fail "E: prune tick 2 closed $c2, want 1"
-[ -e "$TMUX_STUB_STATE/s/aigentry-warp-t1304-dead" ] && fail "E: prune did not close the orphan's tmux session"
-[ -e "$TMUX_STUB_STATE/s/aigentry-warp-t1304-rs" ] || fail "E: prune closed a LIVE session"
-[ -e "$TMUX_STUB_STATE/s/unrelated-session" ] || fail "E: prune closed a session this layer does not own"
-[ -e "$STATE/t1304-dead.rec" ] && fail "E: prune left the closed orphan's record"
+has_session "aigentry-warp-t1304-dead" && fail "E: prune did not close the orphan's tmux session"
+has_session "aigentry-warp-t1304-rs" || fail "E: prune closed a LIVE session"
+has_session "aigentry-warp-ghost" || fail "E: prune closed a session no record proves (name prefix alone)"
+[ -e "$STATE/t1304-dead.rec" ] && fail "E: prune left the closed orphan's live record"
 [ -s "$OSA_LOG" ] && fail "E: prune took a GUI action: $(cat "$OSA_LOG")"
 set +e
-AIGENTRY_WORKSPACE_HOST=warp cli alive "telepty::t1304-dead" 2>/dev/null; rc=$?   # its record went with the close
+AIGENTRY_WORKSPACE_HOST=warp cli alive "telepty::t1304-dead" 2>/dev/null; rc=$?
 set -e
-[ "$rc" -eq 1 ] || fail "E: warp alive on a killed session rc=$rc want 1 (tmux answered: no such session)"
+[ "$rc" -eq 1 ] || fail "E: warp alive on a killed session rc=$rc want 1"
 AIGENTRY_WORKSPACE_HOST=headless cli alive anything 2>/dev/null || fail "E: headless alive is not INDETERMINATE→alive (ADR D5)"
 
 # ════ F) detection ═══════════════════════════════════════════════════════════════════
@@ -368,12 +283,12 @@ a=$(env -i PATH="/bin:/usr/bin" TERM_PROGRAM=WarpTerminal "$BASH_BIN" -c '. "$1"
 
 # ════ untrusted sids/records: no traversal, no evaluation ════════════════════════════
 printf 'v1\twarp\t$(touch %s)\n' "$T_TMP/pwned-record" > "$STATE/t1304-evil.rec"
-env -u AIGENTRY_WORKSPACE_HOST "$BASH_BIN" "$CLI" lookup t1304-evil >/dev/null 2>&1 || true
-env -u AIGENTRY_WORKSPACE_HOST "$BASH_BIN" "$CLI" close-for-sid t1304-evil >/dev/null 2>&1 || true
+env -u AIGENTRY_WORKSPACE_HOST "$BASH_BIN" "$CLI" lookup t1304-evil >/dev/null 2>&1 </dev/null || true
+env -u AIGENTRY_WORKSPACE_HOST "$BASH_BIN" "$CLI" close-for-sid t1304-evil >/dev/null 2>&1 </dev/null || true
 [ -e "$T_TMP/pwned-record" ] && fail "U: a record's content was evaluated"
 mkdir -p "$T_TMP/outside"; printf 'v1\twarp\ttelepty::x\n' > "$T_TMP/outside/escape.rec"
 set +e
-out=$(env -u AIGENTRY_WORKSPACE_HOST "$BASH_BIN" "$CLI" read-screen "../outside/escape" 2>"$T_TMP/u.err"); rc=$?
+env -u AIGENTRY_WORKSPACE_HOST "$BASH_BIN" "$CLI" read-screen "../outside/escape" >/dev/null 2>"$T_TMP/u.err" </dev/null
 set -e
 grep -q 'adapter unknown' "$T_TMP/u.err" || fail "U: a traversing sid resolved through a record outside the state dir. stderr: $(cat "$T_TMP/u.err")"
 set +e
@@ -382,4 +297,4 @@ set -e
 [ "$rc" -eq 2 ] || fail "U: a traversing sid was opened as warp (rc=$rc)"
 [ -z "$(find "$T_TMP" -name '*t1304-up*' 2>/dev/null)" ] || fail "U: a traversing sid left a file: $(find "$T_TMP" -name '*t1304-up*')"
 
-echo "T1304 PASS warp=schema/argv/no-tmux/close-for-sid/read/alive/list/prune tmux=handle/read/close detect=WarpTerminal headless-alive=0"
+echo "T1304 PASS warp=schema/argv/attach/no-tmux/close-for-sid/read/alive/list/prune tmux=handle/read/close detect=WarpTerminal headless-alive=0"

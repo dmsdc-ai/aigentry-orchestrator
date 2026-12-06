@@ -24,7 +24,8 @@
 #                                            —                  64 adapter has no _wh_<a>_open
 #   lookup <sid> [session_json]              host_id or empty    0 always (empty == no mapping)
 #   close <host_id>                          —                   0 released or already gone
-#                                                                1 real failure (still alive)
+#                                                                1 release unconfirmed: not proven ours,
+#                                                                  or a failed close (it may still exist)
 #                                                                4 refused: the caller's own surface
 #                                                                  (task 1304 r3; nothing closed)
 #   alive <host_id>                          —                   0 alive OR cannot-probe
@@ -39,7 +40,10 @@
 #   clear-status <host_id>                   —                   0 always
 #   close-for-sid <sid> [session_json]       —                   0 no mapping, or closed
 #                                                                1 mapped but close failed, or the
-#                                                                  lookup itself failed
+#                                                                  lookup itself failed, or not
+#                                                                  proven ours (r6: incl. a cmux
+#                                                                  workspace titled with an
+#                                                                  unrecorded sid)
 #                                                                4 refused: the caller's own surface
 #   read-screen <host_id|sid>                viewport text       0 read, 1 read failed,
 #                                            (20: one labelled   20 adapter has no screen reader
@@ -97,7 +101,7 @@ matching shell function with the same exit code and the same stdout.
   open <sid> <cwd> <cli_cmd>              spawn a ready surface; prints host_id
                                           (2=spawn failed, 3=ready-gate timeout)
   lookup <sid> [session_json]             print host_id, or empty if unmapped
-  close <host_id>                         release the surface (1=still alive, 4=own surface)
+  close <host_id>                         release the surface (1=release unconfirmed, 4=own surface)
   alive <host_id>                         0=alive or cannot-probe, 1=gone
   list-ids                                print every known host_id, one per line
   focus <host_id>                         raise the surface
@@ -118,7 +122,13 @@ matching shell function with the same exit code and the same stdout.
      --expect-lifecycle <uuid>]            optional exact pin, all four or none
                                           (10=binding drift, 30=partial/malformed)
 
-Adapter selection is unchanged: AIGENTRY_WORKSPACE_HOST forces one, else auto.
+Adapter selection, per session: AIGENTRY_WORKSPACE_HOST if it names a registered
+adapter, else the record the session's open wrote, else auto (cmux if installed, else
+headless). A record exists only for a sid matching [A-Za-z0-9][A-Za-z0-9._-]{0,199}.
+alive answers 0 also when the surface cannot be proven either way (indeterminate).
+close and prune act only on a surface proven to be the session's: its record (cmux:
+the workspace/surface ids read at open) or, for cmux without one, telepty's workspace
+and surface checked with `cmux tree` against the owner process's tty.
 EOF
 }
 

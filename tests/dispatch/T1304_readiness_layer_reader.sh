@@ -25,7 +25,6 @@ fail() { echo "FAIL[T1304R]: $*" >&2; exit 1; }
 
 SID="t1304-rd"
 STATE="$AIGENTRY_WH_STATE_DIR"; mkdir -p "$STATE"
-TMUX_LOG="$T_TMP/tmux.log"; : > "$TMUX_LOG"
 TMUX_SCREEN="$T_TMP/tmux-screen.txt"
 cp "$HERE/fixtures/claude2x_welcome_idle.txt" "$TMUX_SCREEN"
 
@@ -33,35 +32,55 @@ cp "$HERE/fixtures/claude2x_welcome_idle.txt" "$TMUX_SCREEN"
 t_current_view "$SID" claude
 : > "$STUB_SCREEN_FILE"   # the cmux viewport is BLANK: reading it can never say ready
 
-cat > "$STUB_BIN/tmux" <<EOF
-#!/usr/bin/env bash
-printf '%s\n' "tmux \$*" >> "$TMUX_LOG"
-case "\$1" in
-  has-session)  exit 0 ;;
-  capture-pane) cat "$TMUX_SCREEN" ;;
-esac
-exit 0
-EOF
-chmod +x "$STUB_BIN/tmux"
+# task 1304 r5: the shared tmux model; the warp session below is OPENED through the layer,
+# so its record carries the identity the reader must prove before it reads.
+t_stub_tmux
+t_warp_opener
+TMUX_LOG="$TMUX_STUB_STATE/log"
+export TMUX_STUB_SCREEN="$TMUX_SCREEN" AIGENTRY_WARP_TAB_CONFIG_DIR="$T_TMP/tab_configs"
+# a failing aterm first on PATH, so R5's fallback can never reach a host aterm
+printf '#!/usr/bin/env bash\nexit 1\n' > "$STUB_BIN/aterm"; chmod +x "$STUB_BIN/aterm"
+wh_open_stubbed() { # <adapter> <sid> [env…] — a real open through the door, worker not run
+  local adapter="$1" sid="$2"; shift 2
+  env "$@" AIGENTRY_WORKSPACE_HOST="$adapter" WARP_READY_TIMEOUT_MS=2000 WARP_READY_INTERVAL_MS=10 TMUX_STUB_RUN=0 \
+    bash "$REPO_ROOT/bin/wh-cli.sh" open "$sid" "$T_TMP" "claude" </dev/null >/dev/null 2>"$T_TMP/open-$sid.err" \
+    || fail "could not open $adapter session $sid against the stubs: $(cat "$T_TMP/open-$sid.err")"
+}
 
 probe() { python3 "$PROBE_PY" --sid "$SID" --cli claude; }
 field() { python3 -c 'import json,sys; d=json.load(sys.stdin); v=d
 for k in sys.argv[1].split("."): v=(v or {}).get(k)
 print("" if v is None else (str(v).lower() if isinstance(v,bool) else v))' "$1"; }
 
-# ── R1: warp record → the layer's tmux reader ─────────────────────────────────────
-printf 'v1\twarp\ttelepty::%s\n' "$SID" > "$STATE/$SID.rec"
-t_current_view_reset_log
+# ── R1: warp record → the layer's tmux reader, on the RECORDED pane ───────────────
+wh_open_stubbed warp "$SID"
+PANE=$(sed -n 's/^tmux_pane=//p' "$STATE/$SID.rec")
+[ -n "$PANE" ] || fail "R1: the warp record carries no pane id: $(cat "$STATE/$SID.rec")"
+t_current_view_reset_log; : > "$TMUX_LOG"
 out=$(probe)
 [ "$(printf '%s' "$out" | field ready)" = "true" ] || fail "R1: an idle Claude screen read through the warp adapter is not ready. probe: $out"
 [ "$(printf '%s' "$out" | field detail.screen_source)" = "warp:current-viewport" ] \
   || fail "R1: screen_source is not warp:current-viewport. probe: $out"
-grep -qF "tmux capture-pane -p -t =aigentry-warp-$SID:" "$TMUX_LOG" || fail "R1: the layer reader (tmux capture-pane) was not used. tmux log:
+grep -qF "capture-pane -p -t $PANE" "$TMUX_LOG" || fail "R1: the layer reader did not capture the recorded pane $PANE. tmux log:
 $(cat "$TMUX_LOG")"
 grep -q 'read-screen' "$STUB_CMUX_LOG" && fail "R1: the cmux reader was consumed for a warp session:
 $(cat "$STUB_CMUX_LOG")"
 rc=0; "$REPO_ROOT/bin/dispatch.sh" __probe is-ready "$SID" claude || rc=$?
 [ "$rc" -eq 0 ] || fail "R1: __probe is-ready rc=$rc for a ready warp session"
+# R1b (F09): ONE reader resolution — an ambient override in the probe's environment does
+# not re-route a recorded warp session to an adapter without a reader.
+out=$(AIGENTRY_WORKSPACE_HOST=headless probe)
+[ "$(printf '%s' "$out" | field ready)" = "true" ] || fail "R1b: an ambient AIGENTRY_WORKSPACE_HOST=headless re-routed the warp read. probe: $out"
+[ "$(printf '%s' "$out" | field detail.screen_source)" = "warp:current-viewport" ] || fail "R1b: source changed under an ambient override: $out"
+# R1c (F05/F04): the pane is proven before it is trusted — after a server restart that
+# reuses the ids (no marker), the read is NOT admitted, and the failure stays retryable.
+tmux __restart; tmux __adopt aigentry-warp-other; tmux __adopt aigentry-warp-other2
+out=$(probe)
+[ "$(printf '%s' "$out" | field ready)" = "false" ] || fail "R1c: an unproven pane was admitted as ready. probe: $out"
+case "$(printf '%s' "$out" | field detail.probe_error)" in
+  READINESS_UNATTESTABLE*) fail "R1c: an unproven pane turned into a terminal READINESS_UNATTESTABLE: $out" ;;
+  "") fail "R1c: no probe_error for an unproven pane: $out" ;;
+esac
 
 # ── R2: an adapter without a reader → READINESS_UNATTESTABLE adapter=<name> ───────
 for a in headless aterm; do
@@ -83,6 +102,18 @@ for label in record none; do
   t_assert_current_view_read "T1304R R3/$label"
   [ -s "$TMUX_LOG" ] && fail "R3/$label: a cmux session was read through tmux: $(cat "$TMUX_LOG")"
 done
+
+# ── R5 (F07): a fallback that really used tmux is recorded as tmux and is read ───
+# aterm is pinned but fails; inside tmux the fallback opens a tmux window. The record names
+# tmux (with the window's identity), so readiness has a reader instead of a terminal stop.
+tmux new-session -d -s ctl >/dev/null
+FB="t1304-fb"
+wh_open_stubbed aterm "$FB" TMUX="$TMUX_STUB_STATE/default.sock,1,0"
+grep -qx 'adapter=tmux' "$STATE/$FB.rec" || fail "R5: the fallback was not recorded as tmux: $(cat "$STATE/$FB.rec")"
+t_current_view "$FB" claude
+out=$(python3 "$PROBE_PY" --sid "$FB" --cli claude)
+[ "$(printf '%s' "$out" | field ready)" = "true" ] || fail "R5: the tmux fallback session is not read for readiness. probe: $out"
+[ "$(printf '%s' "$out" | field detail.screen_source)" = "tmux:current-viewport" ] || fail "R5: source is not tmux:current-viewport: $out"
 
 # ── R4: dispatch stops at once on READINESS_UNATTESTABLE ──────────────────────────
 t_confined_setup
