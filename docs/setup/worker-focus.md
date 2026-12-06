@@ -103,6 +103,55 @@ reaches a host adapter at all and the spool is left in place. A mismatch line sa
 about whether the task finished or whether the session is alive. Inspecting or closing that
 surface is a human call.
 
+## Warp workers — `tmux` is required
+
+Warp can only open a tab from outside; nothing else in it can be driven. A worker spawned
+with the `warp` adapter therefore runs inside its own tmux session (`aigentry-warp-<sid>`,
+with `.` written as `%2E`), and the Warp tab only attaches to it, in the active Warp window.
+Readiness, liveness, close and the screen read all go through tmux on macOS and Linux
+alike; macOS Accessibility is used only to raise the window for focus (exact title match).
+
+- Install `tmux` on every machine that spawns Warp workers, and make sure it is on the PATH
+  of the processes that close them (the reconciler and `session-cleanup.sh`). Without tmux,
+  a Warp spawn fails at once with exit 2 and leaves nothing behind.
+- `TERM_PROGRAM=WarpTerminal` selects Warp for a controller started inside Warp. Tool
+  shells and launchd do not carry it, so pin a machine's terminal with
+  `AIGENTRY_WORKSPACE_HOST=warp` in the controller's environment.
+- Each spawn records its adapter in `~/.aigentry/workspace-host/<sid>.rec`
+  (`AIGENTRY_WH_STATE_DIR` overrides the directory; an upper-case letter `X` in the sid is
+  written `=x` in the file name). Later close, liveness and focus calls therefore reach the
+  right terminal without the override. The record is written before anything is spawned,
+  and a spawn whose record cannot be written fails. A session without a record keeps the
+  old rule (cmux if installed, else headless), and a line on stderr says so.
+- A Warp or tmux worker is acted on only with proof. The record holds the tmux socket,
+  the server's pid and start time, the session, window and pane ids, and a marker
+  (`@aigentry_attempt`) that the spawn set on the tmux object itself. Close, prune, alive
+  and the screen read check all of these first:
+  - a session that merely has our name is never killed, pruned or read;
+  - an open never takes over an existing session of the same name;
+  - after a tmux server restart, close refuses and alive answers "unknown".
+  The Warp tab's command only attaches to the session the spawn created.
+- A cmux workspace is closed or pruned only with proof as well. A cmux spawn records the
+  workspace and surface ids `cmux tree` reports for it; if they cannot be read, the spawn
+  still succeeds and says so once on stderr. Without those ids, a close needs telepty's
+  workspace and surface for the session, checked with `cmux tree`, and the surface's tty
+  must match the session owner's. A workspace that only carries the session's title is
+  never closed by the layer. The refusal line names the `cmux close-workspace` command an
+  operator runs by hand.
+- Warp has no sidebar, so status pills are a no-op there.
+- A worker hosted outside cmux never gets the controller's terminal identity. Every
+  non-cmux spawn starts the worker through a small `/bin/sh` prefix that unsets every
+  `CMUX_*` variable, `TELEPTY_SESSION_ID`, and the markers of terminals other than its
+  host. It keeps `TERM_PROGRAM` only when it is the host's own value, for example `tmux`
+  inside tmux. This matters because a tmux server started from a cmux shell keeps that
+  shell's environment for every later session.
+- `wh-cli.sh close` and `close-for-sid` release the surface only, and they refuse (exit 4,
+  nothing closed) a surface the caller itself runs in. A closed session keeps a tombstone
+  (`<sid>.closed`), so a later `session-cleanup.sh <sid>` still uses the adapter that
+  opened it. The reconciler's prune removes the tombstone once the session has been absent
+  from telepty on two consecutive ticks. Ending the worker's `telepty allow` process and
+  its registry entry is `session-cleanup.sh`'s job.
+
 ## Packaging note
 
 This file is not listed in `package.json` `files`, so it is in the repository but not in the

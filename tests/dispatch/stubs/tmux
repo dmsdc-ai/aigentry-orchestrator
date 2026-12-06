@@ -1,0 +1,145 @@
+#!/usr/bin/env bash
+# Stub `tmux` for tests (task 1304 r5). A small, file-backed model of ONE tmux server per
+# socket, with exactly what the workspace-host ownership proofs read:
+#   socket path, server pid + start time, session ($N) / window (@N) / pane (%N) ids,
+#   session and window user options (@aigentry_attempt), attached clients, duplicate
+#   session names refused, capture-pane, kill-session / kill-window.
+# State lives under $TMUX_STUB_STATE (required). Every call is logged to $TMUX_STUB_STATE/log.
+#   objects   one line per window: sid|name|wid|pid|smark|wmark|attached
+#   srv.<key> "pid|start" of the server on that socket (created on first new-session)
+#   screen.<pane> / $TMUX_STUB_SCREEN  what capture-pane prints for a pane
+# Knobs: TMUX_STUB_ANSWER (every call fails with that text), TMUX_STUB_RUN=0 (do not run
+# the command given to new-session/new-window), TMUX_STUB_PROBE (dir prepended to PATH for
+# that command). Helpers for guards: `tmux __restart [-S sock]` simulates a server restart
+# (new pid/start, all objects gone, ids start over), `tmux __adopt NAME` creates a session
+# NAME the layer did not create (no marker).
+st="${TMUX_STUB_STATE:?TMUX_STUB_STATE not set}"
+mkdir -p "$st"
+printf 'tmux' >> "$st/log"; printf ' %s' "$@" >> "$st/log"; printf '\n' >> "$st/log"
+[ -n "${TMUX_STUB_ANSWER:-}" ] && { echo "$TMUX_STUB_ANSWER" >&2; exit 1; }
+
+sock="$st/default.sock"
+while [ $# -gt 0 ]; do
+  case "$1" in -S) sock="$2"; shift 2 ;; -L) sock="$st/$2.sock"; shift 2 ;; *) break ;; esac
+done
+verb="${1:-}"; [ $# -gt 0 ] && shift
+printf '%s\0' "$verb" "$@" > "$st/argv.${verb:-none}"   # exact argv of the last call per verb
+key=$(printf '%s' "$sock" | cksum | cut -d' ' -f1)
+srv="$st/srv.$key"; obj="$st/objects.$key"; touch "$obj"
+
+server_up() { [ -f "$srv" ]; }
+no_server() { echo "no server running on $sock" >&2; exit 1; }
+next_id() { local f="$st/next.$key.$1" n; n=$(cat "$f" 2>/dev/null || echo 0); echo $((n + 1)) > "$f"; echo "$n"; }
+start_server() { server_up || printf '%s|%s\n' "${TMUX_STUB_PID:-4242}" "${TMUX_STUB_START:-1700000000}" > "$srv"; }
+
+# row lookup by target: $N session, @N window, %N pane, =name / name session
+find_row() {
+  local t="${1#=}"; t="${t%:}"
+  case "$t" in
+    \$*) V="$t" awk -F'|' '$1==ENVIRON["V"] {print; exit}' "$obj" ;;
+    @*)  V="$t" awk -F'|' '$3==ENVIRON["V"] {print; exit}' "$obj" ;;
+    %*)  V="$t" awk -F'|' '$4==ENVIRON["V"] {print; exit}' "$obj" ;;
+    *)   V="$t" awk -F'|' '$2==ENVIRON["V"] {print; exit}' "$obj" ;;
+  esac
+}
+expand() { # expand <row> <format>
+  local row="$1" fmt="$2" s_id name w_id p_id smark wmark att mark pid start
+  IFS='|' read -r s_id name w_id p_id smark wmark att <<EOF
+$row
+EOF
+  IFS='|' read -r pid start < "$srv"
+  mark="${wmark:-$smark}"
+  fmt="${fmt//'#{socket_path}'/$sock}"; fmt="${fmt//'#{pid}'/$pid}"; fmt="${fmt//'#{start_time}'/$start}"
+  fmt="${fmt//'#{session_id}'/$s_id}"; fmt="${fmt//'#{session_name}'/$name}"; fmt="${fmt//'#{window_id}'/$w_id}"
+  fmt="${fmt//'#{pane_id}'/$p_id}"; fmt="${fmt//'#{@aigentry_attempt}'/$mark}"; fmt="${fmt//'#{session_attached}'/$att}"
+  printf '%s\n' "$fmt"
+}
+set_field() { # set_field <row> <col> <value>
+  local row="$1" col="$2" val="$3"
+  R="$row" C="$col" V="$val" awk -F'|' -v OFS='|' '$0==ENVIRON["R"] {$(ENVIRON["C"]+0)=ENVIRON["V"]} {print}' "$obj" > "$obj.tmp" && mv "$obj.tmp" "$obj"
+}
+run_cmd() { # run_cmd <cwd> <cmd>
+  [ "${TMUX_STUB_RUN:-1}" = 1 ] || return 0
+  ( cd "${1:-.}" 2>/dev/null || true; PATH="${TMUX_STUB_PROBE:+$TMUX_STUB_PROBE:}$PATH" bash -c "$2" ) >> "$st/run.log" 2>&1 < /dev/null || true
+}
+
+case "$verb" in
+  __restart)
+    rm -f "$obj" "$st"/next."$key".*; touch "$obj"
+    printf '%s|%s\n' "${TMUX_STUB_PID2:-5353}" "${TMUX_STUB_START2:-1800000000}" > "$srv" ;;
+  __adopt)
+    start_server
+    i=$(next_id s); w=$(next_id w); p=$(next_id p)
+    printf '$%s|%s|@%s|%%%s|||0\n' "$i" "$1" "$w" "$p" >> "$obj" ;;
+  new-session)
+    name=""; dir=""; fmt=""; cmd=""; detached=0
+    while [ $# -gt 0 ]; do
+      case "$1" in -d) detached=1; shift ;; -A) shift ;; -P) shift ;; -s) name="$2"; shift 2 ;;
+        -c) dir="$2"; shift 2 ;; -F) fmt="$2"; shift 2 ;; *) cmd="$1"; shift ;; esac
+    done
+    start_server
+    if [ -n "$name" ] && [ -n "$(find_row "=$name")" ]; then echo "duplicate session: $name" >&2; exit 1; fi
+    i=$(next_id s); w=$(next_id w); p=$(next_id p)
+    row="\$$i|$name|@$w|%$p|||0"
+    printf '%s\n' "$row" >> "$obj"
+    run_cmd "$dir" "$cmd"
+    [ -n "$fmt" ] && expand "$row" "$fmt"
+    exit 0 ;;
+  new-window)
+    server_up || no_server
+    name=""; dir=""; fmt=""; cmd=""
+    while [ $# -gt 0 ]; do
+      case "$1" in -P) shift ;; -n) name="$2"; shift 2 ;; -c) dir="$2"; shift 2 ;; -F) fmt="$2"; shift 2 ;;
+        -t) shift 2 ;; *) cmd="$1"; shift ;; esac
+    done
+    w=$(next_id w); p=$(next_id p)
+    row="\$0|ctl|@$w|%$p|||1"
+    printf '%s\n' "$row" >> "$obj"
+    run_cmd "$dir" "$cmd"
+    [ -n "$fmt" ] && expand "$row" "$fmt"
+    exit 0 ;;
+  set-option)
+    server_up || no_server
+    scope=s; t=""; opt=""; val=""
+    while [ $# -gt 0 ]; do
+      case "$1" in -w) scope=w; shift ;; -t) t="$2"; shift 2 ;; *) if [ -z "$opt" ]; then opt="$1"; else val="$1"; fi; shift ;; esac
+    done
+    row=$(find_row "$t"); [ -n "$row" ] || { echo "can't find target: $t" >&2; exit 1; }
+    [ "$opt" = "@aigentry_attempt" ] || exit 0
+    if [ "$scope" = w ]; then set_field "$row" 6 "$val"; else set_field "$row" 5 "$val"; fi
+    exit 0 ;;
+  display-message)
+    server_up || no_server
+    t=""; fmt=""
+    while [ $# -gt 0 ]; do case "$1" in -p) shift ;; -t) t="$2"; shift 2 ;; *) fmt="$1"; shift ;; esac; done
+    row=$(find_row "$t"); [ -n "$row" ] || { echo "can't find pane: $t" >&2; exit 1; }
+    expand "$row" "$fmt" ;;
+  attach-session)
+    server_up || no_server
+    t=""; while [ $# -gt 0 ]; do case "$1" in -t) t="$2"; shift 2 ;; *) shift ;; esac; done
+    row=$(find_row "$t"); [ -n "$row" ] || { echo "can't find session: $t" >&2; exit 1; }
+    set_field "$row" 7 1 ;;
+  kill-session|kill-window)
+    server_up || no_server
+    t=""; while [ $# -gt 0 ]; do case "$1" in -t) t="$2"; shift 2 ;; *) shift ;; esac; done
+    row=$(find_row "$t"); [ -n "$row" ] || { echo "can't find ${verb#kill-}: $t" >&2; exit 1; }
+    grep -vxF -- "$row" "$obj" > "$obj.tmp"; mv "$obj.tmp" "$obj" ;;
+  capture-pane)
+    server_up || no_server
+    t=""; while [ $# -gt 0 ]; do case "$1" in -t) t="$2"; shift 2 ;; *) shift ;; esac; done
+    row=$(find_row "$t"); [ -n "$row" ] || { echo "can't find pane: $t" >&2; exit 1; }
+    p=$(printf '%s' "$row" | cut -d'|' -f4)
+    if [ -f "$st/screen.$p" ]; then cat "$st/screen.$p"; else cat "${TMUX_STUB_SCREEN:-/dev/null}"; fi ;;
+  has-session)
+    server_up || no_server
+    t=""; while [ $# -gt 0 ]; do case "$1" in -t) t="$2"; shift 2 ;; *) shift ;; esac; done
+    [ -n "$(find_row "$t")" ] || { echo "can't find session: ${t#=}" >&2; exit 1; } ;;
+  list-sessions)
+    server_up || no_server
+    cut -d'|' -f2 "$obj" | sort -u ;;
+  list-windows)
+    server_up || no_server
+    cut -d'|' -f3 "$obj" ;;
+  *) : ;;
+esac
+exit 0

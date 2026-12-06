@@ -1,0 +1,53 @@
+#!/usr/bin/env bash
+# Stub for ONE cmux verb: `cmux --json --id-format uuids tree --workspace <id|ref>` (task
+# 1304 round 6). A guard's own cmux stub routes that exact shape here (lib.sh's
+# $T_CMUX_TREE_ROUTE line), so each guard keeps its other verbs as they are.
+# DETERMINISTIC FAKE DATA ONLY — fixture ids and ttys, never a real cmux tree.
+#
+# Answers follow the shape measured on cmux 0.64.25 (input round6/mac-cmux-tree-ref-shape):
+# the QUERIED workspace is the sole entry under windows[].workspaces[]; the top-level
+# active/caller blocks describe the CALLER — here a decoy workspace and surface, so a
+# reader that takes the queried identity from them is caught. An unknown target answers
+# the measured `Error: invalid_params: Missing or invalid workspace_id` with rc 1.
+#
+# Data: $T_TMP/cmux-tree.txt, one workspace per line:
+#   <workspace-id>|<surface-id or "-" for none>|<tty>|<ref or empty>[|<second terminal surface id>]
+# (task 1304 r10: the optional fifth field puts a SECOND terminal surface, tty ttys777, in
+# the same workspace — the shape R04 must refuse.)
+# matched by id (case-insensitive) or by the exact ref. $T_TMP/cmux-tree.mode, when it
+# holds "garbage" (malformed reply, rc 0), "refused" (transport error, rc 1) or "notfound"
+# (r13: the gone answer measured for a closed workspace UUID, given rc 0), overrides.
+# Every call is appended to $T_TMP/cmux-tree.log.
+set -u
+ws=""
+while [ $# -gt 0 ]; do
+  case "$1" in --workspace) ws="${2:-}"; shift 2 ;; *) shift ;; esac
+done
+printf 'tree %s\n' "$ws" >> "${T_TMP:?}/cmux-tree.log"
+mode=$(cat "$T_TMP/cmux-tree.mode" 2>/dev/null || true)
+case "$mode" in
+  garbage) printf '%s\n' 'not json {'; exit 0 ;;
+  refused) printf '%s\n' 'Error: failed to connect to cmux daemon' >&2; exit 1 ;;
+  notfound) printf '%s\n' 'Error: not_found: Workspace not found' >&2; exit 0 ;;
+esac
+lc() { printf '%s' "$1" | tr '[:upper:]' '[:lower:]'; }
+hit_id="" hit_surf="" hit_tty="" hit_extra=""
+if [ -f "$T_TMP/cmux-tree.txt" ]; then
+  while IFS='|' read -r id surf tty ref extra; do
+    [ -n "$id" ] || continue
+    if [ "$(lc "$id")" = "$(lc "$ws")" ] || { [ -n "$ref" ] && [ "$ref" = "$ws" ]; }; then
+      hit_id="$id"; hit_surf="$surf"; hit_tty="$tty"; hit_extra="$extra"; break
+    fi
+  done < "$T_TMP/cmux-tree.txt"
+fi
+if [ -z "$hit_id" ]; then
+  printf '%s\n' 'Error: invalid_params: Missing or invalid workspace_id' >&2
+  exit 1
+fi
+surfaces=""
+[ "$hit_surf" = "-" ] || surfaces=$(printf '{"id":"%s","type":"terminal","tty":"%s","title":"fixture"}' "$hit_surf" "$hit_tty")
+[ -z "$hit_extra" ] || surfaces="${surfaces:+$surfaces,}$(printf '{"id":"%s","type":"terminal","tty":"ttys777","title":"fixture-second"}' "$hit_extra")"
+decoy='{"workspace_id":"CA11E400-0000-4000-8000-00000000DEC0","surface_id":"CA11E400-0000-4000-8000-00000000DEC1","surface_type":"terminal"}'
+printf '{"active":%s,"caller":%s,"windows":[{"id":"fixture-window","workspace_count":1,"workspaces":[{"id":"%s","panes":[{"id":"fixture-pane","surfaces":[%s]}],"title":"fixture"}]}]}\n' \
+  "$decoy" "$decoy" "$hit_id" "$surfaces"
+exit 0

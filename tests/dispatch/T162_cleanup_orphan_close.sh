@@ -97,6 +97,7 @@ SID_E="sid-repro-orphan-gone"
 SID_F="sid-repro-protected-fixture"   # == ORCHESTRATOR_SID set by cc_run_cleanup
 SID_G="sid-repro-orphan-worker"
 HOST_A="workspace:7"
+OR_WS_ID="f1162007-0000-4000-8000-000000000007"   # task 1304 r6: workspace:7's fixture id
 SECRET="SYNTHETIC_TOKEN_DO_NOT_ECHO=sk-fixture-0000"
 CAT_RE="(host-unreachable|host-timeout|close-refused|no-output|unknown-failure)"
 POS_RE="(nothing was released|nothing released|wh_close_status=unreleased|already closed\?|surface retained|still retained)"
@@ -186,6 +187,10 @@ or_scenario() {
   fi
   export OR_LIST_RC="$lrc" OR_CLOSE_RC="$crc" OR_PROBE_RC="$prc" OR_PROBE_OUT="$pout"
   export OR_CLOSE_ERR="cmux: close-workspace refused by daemon ($SECRET)"
+  # task 1304 r6 (F01): "recorded" (7th argument) gives the sid the record wh_open writes
+  # for a cmux session — the #523 title fallback applies only to such a sid, and the
+  # close is proven by the record's workspace/surface ids against cmux tree.
+  [ "${7:-}" = "recorded" ] && t_cmux_seed "$title" "$OR_WS_ID" "$HOST_A"
   cc_reset_logs "$label"
   : > "$OR_REGISTRY_CALLS"
 }
@@ -204,12 +209,12 @@ $(cat "$OR_REGISTRY_CALLS" 2>/dev/null)"
 or_keep_registry() { cp "$OR_REGISTRY_CALLS" "$CC_EVID/calls/$1.registry.log" 2>/dev/null || true; }
 
 echo "# ─── D: healthy close (POSITIVE CONTROL — run first, it licenses every absence claim below)"
-or_scenario D "$SID_D" 0 0 0 "state: active"
+or_scenario D "$SID_D" 0 0 0 "state: active" recorded
 d_wh=$(cc_run_wh "D-wh-close-for-sid" close-for-sid "$SID_D")
-or_scenario D "$SID_D" 0 0 0 "state: active"
+or_scenario D "$SID_D" 0 0 0 "state: active" recorded
 d_rc=$(cc_run_cleanup "D-cleanup" "$SID_D"); or_keep_registry "D-cleanup"
 cc_expect_exit "$d_wh" 0 "[E] D adapter: close-for-sid exits 0 when the close succeeds"
-cc_assert_cmux_count "close-workspace --workspace $HOST_A" 1 "[E] D: the mapped workspace was closed exactly once"
+cc_assert_cmux_count "close-workspace --workspace $OR_WS_ID" 1 "[E] D: the mapped workspace was closed exactly once"
 cc_expect_exit "$d_rc" 0 "[E] D CLI: a healthy orphan close exits 0"
 or_registry_has "set-lifecycle --sid $SID_D --state cleaned" \
   "[E] D POSITIVE SIGNAL: the registry fake DOES record the cleaned mark on success"
@@ -219,7 +224,7 @@ cc_assert_no_kills "[E] D: kill tripwire empty"
 echo "# ─── A: orphan + discoverable owned mapping + NON-ZERO close + unanswerable re-probe"
 # The probe output is deliberately NOT cmux's exact missing-handle answer, so
 # _wh_cmux_alive stays INDETERMINATE->PRESENT and the close verdict is a real failure.
-or_scenario A "$SID_A" 0 3 1 "Error: ERROR: connection refused"
+or_scenario A "$SID_A" 0 3 1 "Error: ERROR: connection refused" recorded
 a_wh=$(cc_run_wh "A-wh-close-for-sid" close-for-sid "$SID_A")
 a_lookup=$(cc_run_wh "A-wh-lookup" lookup "$SID_A")
 cc_expect_exit "$a_wh" 1 \
@@ -227,14 +232,14 @@ cc_expect_exit "$a_wh" 1 \
 cc_has "$HOST_A" "[E] A adapter: lookup resolved the orphan sid to its owned host id" \
   "$CC_EVID/A-wh-lookup.out"
 
-or_scenario A "$SID_A" 0 3 1 "Error: ERROR: connection refused"
+or_scenario A "$SID_A" 0 3 1 "Error: ERROR: connection refused" recorded
 a_rc=$(cc_run_cleanup "A-cleanup" "$SID_A"); or_keep_registry "A-cleanup"
 
 # -- EVIDENCE: the reproduction is real, read off captured argv --
 cc_has "list-workspaces" "[E] A: the orphan lookup fallback actually queried cmux" "$CMUX_CALLS"
-cc_assert_cmux_count "close-workspace --workspace $HOST_A" 1 \
+cc_assert_cmux_count "close-workspace --workspace $OR_WS_ID" 1 \
   "[E] A: close WAS invoked on the resolved host id, exactly once (NOT a skipped close)"
-cc_assert_cmux_count "sidebar-state --workspace $HOST_A" 1 \
+cc_assert_cmux_count "sidebar-state --workspace $OR_WS_ID" 1 \
   "[E] A: the alive re-probe ran exactly once (no new retry loop)"
 cc_has "session not in telepty list: $SID_A" "[E] A: cleanupOne took the telepty-orphan arm" \
   "$CC_EVID/A-cleanup.out" "$CC_EVID/A-cleanup.err"
@@ -286,18 +291,35 @@ cc_expect_exit "$c_rc" 0 "[E] C CLI: exit 0 here is the no-mapping contract, NOT
 cc_assert_no_kills "[E] C: kill tripwire empty"
 
 echo "# ─── E: genuine known-gone — close fails, but cmux gives its exact missing-handle answer"
-or_scenario E "$SID_E" 0 3 1 "Error: ERROR: Tab not found"
+or_scenario E "$SID_E" 0 3 1 "Error: ERROR: Tab not found" recorded
 e_wh=$(cc_run_wh "E-wh-close-for-sid" close-for-sid "$SID_E")
-or_scenario E "$SID_E" 0 3 1 "Error: ERROR: Tab not found"
+or_scenario E "$SID_E" 0 3 1 "Error: ERROR: Tab not found" recorded
 e_rc=$(cc_run_cleanup "E-cleanup" "$SID_E"); or_keep_registry "E-cleanup"
 cc_expect_exit "$e_wh" 0 \
   "[E] E adapter: a failed close whose re-probe ANSWERS 'gone' is legitimately a success"
-cc_assert_cmux_count "close-workspace --workspace $HOST_A" 1 "[E] E: the close was attempted"
-cc_assert_cmux_count "sidebar-state --workspace $HOST_A" 1 "[E] E: the re-probe answered"
+cc_assert_cmux_count "close-workspace --workspace $OR_WS_ID" 1 "[E] E: the close was attempted"
+cc_assert_cmux_count "sidebar-state --workspace $OR_WS_ID" 1 "[E] E: the re-probe answered"
 cc_expect_exit "$e_rc" 0 "[E] E CLI: exit 0 is correct for a genuinely-gone surface"
 or_registry_has "set-lifecycle --sid $SID_E --state cleaned" \
   "[E] E: the cleaned mark IS legitimate when the surface is proven gone"
 cc_assert_no_kills "[E] E: kill tripwire empty"
+
+echo "# ─── H: task 1304 r6 (F01) — UNRECORDED orphan, discoverable title: refused, never closed"
+# The same discoverable, owned-looking mapping as A, but this layer never recorded the sid:
+# the title is no proof, so the adapter refuses (1, labelled with the operator's command)
+# and the CLI neither closes nor marks it cleaned.
+SID_H="sid-repro-orphan-unrecorded"
+or_scenario H "$SID_H" 0 0 0 "state: active"
+h_wh=$(cc_run_wh "H-wh-close-for-sid" close-for-sid "$SID_H")
+cc_expect_exit "$h_wh" 1 "[E] H adapter: close-for-sid of an unrecorded titled orphan is refused (1)"
+cc_has "an operator must close it by hand" "[E] H adapter: the refusal names the operator's step" "$CC_EVID/H-wh-close-for-sid.err"
+cc_assert_cmux_count "close-workspace" 0 "[E] H adapter: no close-workspace"
+or_scenario H "$SID_H" 0 0 0 "state: active"
+h_rc=$(cc_run_cleanup "H-cleanup" "$SID_H"); or_keep_registry "H-cleanup"
+cc_expect_exit "$h_rc" 1 "[C] H CLI: the refused orphan close reaches the exit status"
+cc_assert_cmux_count "close-workspace" 0 "[E] H CLI: no close-workspace"
+or_registry_none "set-lifecycle --sid $SID_H --state cleaned" "[C] H: no cleaned mark for a refused close"
+cc_assert_no_kills "[E] H: kill tripwire empty"
 
 echo "# ─── F: Rule 28 protected sid — refusal, no close attempted"
 or_scenario F "$SID_F" 0 3 1 "Error: ERROR: connection refused"
