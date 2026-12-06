@@ -42,7 +42,7 @@ function, never a silent success.
 A successful `open` writes one record per session id (adapter name and host handle) under
 `~/.aigentry/workspace-host/`. Lookup, close, alive, focus, status and prune resolve the adapter from that
 record; an explicit `AIGENTRY_WORKSPACE_HOST` still wins; with neither, today's rule applies and one line
-says the adapter is unknown. `TERM_PROGRAM=WarpTerminal` selects warp for a controller started inside Warp;
+says the adapter is unknown. (Amended 2026-12-06 for closes: see Amendment A1.) `TERM_PROGRAM=WarpTerminal` selects warp for a controller started inside Warp;
 it is absent in tool shells and under launchd, so the supported way to pin a machine's terminal is the
 existing environment variable, documented in the setup guide.
 
@@ -63,6 +63,8 @@ invisible worker. The same primitives complete the plain tmux adapter (controlle
 Focus and status stay honest: tmux cannot raise a Warp tab, so `focus` raises the Warp window through
 macOS Accessibility when that permission exists and otherwise answers `unsupported`; Warp has no sidebar,
 so `set_status` answers through a declared capability `none` instead of pretending.
+(Amended 2026-12-06: the tab command, the liveness test and the prune rule above were replaced; see
+Amendment A2.)
 
 ### D4 — A screen-read verb
 `read_screen <session>` joins the layer (cmux: its own reader; warp and tmux: capture-pane; others:
@@ -99,3 +101,51 @@ binaries; the real-app run is a manual checklist whose evidence is kept with the
    miss their first prompt). Recommendation: D3 as written.
 2. Running the real Warp app on this Mac for the verification (tabs open in a Warp window and take focus).
 3. macOS Accessibility permission for `focus` only — optional; without it focus answers `unsupported`.
+
+## Amendment 2026-12-06 — what three independent reviews changed
+The decisions D1-D5 stand. Two of their sentences described a mechanism that the reviews of phase A showed
+to be unsafe; this section replaces those sentences. Source: task 1304 notes of 2026-11-23 to 2026-12-06
+and the reviews kept with the task.
+
+### A1 — A close needs proof, not a matching name (replaces "today's rule applies" in D2, for closes)
+Incident 2026-11-23: a cleanup closed the controller's own cmux workspace, because a worker hosted
+elsewhere carried the controller's workspace id in its session row. So for `close`, `close_for_sid` and
+`prune` on cmux the adapter no longer acts on a name or an environment variable alone:
+- With a record written at `open` (it now carries the workspace id, the surface id and an attempt id): the
+  recorded ids must match what `cmux tree` answers for that workspace.
+- Without such a record: the session row's workspace and surface must appear in `cmux tree`, the workspace
+  must hold exactly one terminal surface, that surface's tty must be the tty of the row's owner process,
+  and the owner must not have started after the session did.
+- Anything else is refused: exit 1, one labelled line with the command an operator can run, nothing closed.
+  A workspace found only by its title is closed only when the session's record names cmux.
+- The caller's own workspace is always refused (exit 4). A `workspace:N` reference is resolved through
+  `cmux tree` first; a reference cmux reports as invalid is gone (exit 0, nothing closed); any other
+  failure to resolve refuses.
+- Session cleanup stops the worker process before it closes the surface, which would defeat the second
+  form. It therefore calls a new verb, `adopt-for-sid`, while the owner is still alive: the verb runs that
+  proof and writes the record; the close after teardown then uses the record. A failed adopt changes
+  nothing and the close refuses.
+Cost accepted: a cmux worker that has no record and whose owner has already exited (for example a
+disconnected row left from before the upgrade) is not closed automatically; cleanup exits 1 and prints the
+manual command. Lookup, alive, focus and status still follow D2 as written.
+
+### A2 — Warp attaches to a session the layer created (replaces the D3 mechanism lines)
+- The layer creates the tmux session detached, records its identity (socket, server pid and start time,
+  session, window and pane ids, and an attempt marker stored in the session), and the Warp tab's command
+  only attaches to it. `new-session -A` is not used: it would silently attach to an unrelated session of
+  the same name.
+- alive, read_screen, close, list and prune act only on a session whose recorded identity and attempt
+  marker match; a mismatch or an unknown answer never kills. Prune walks records, not a name prefix.
+- A record written before this amendment has no identity. Verbs refuse it with the manual tmux command
+  and the name of the record file to remove; it is never retired automatically, because such a record
+  does not say which tmux server the worker is on.
+
+### A3 — Records
+One record per session id, in a file whose name encodes upper-case letters so that two ids differing only
+in case never share a file on a case-insensitive filesystem. A re-open sets the earlier record aside and
+restores it if the new open fails or crashes. A pending record of an opener that no longer exists is
+replaced. Every `ps` output the layer parses is produced under `LC_ALL=C`.
+
+### Not verified when this amendment was written
+The real-app runs of "Order of work" step A for the amended code (Warp on the Mac, cmux adopt on a live
+worker, Linux), and Windows: no Windows CI job runs the new guards.
