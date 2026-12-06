@@ -56,7 +56,20 @@ EOF
   chmod +x "$STUB_BIN/$name"
 }
 
-CURATED="$STUB_BIN:/bin:/usr/bin"
+# task 1304 r14: the host's /bin and /usr/bin WITHOUT the terminal CLIs this guard stubs or
+# tests as absent (aterm, wezterm, tmux, osascript, cmux), as symlinks. With /bin:/usr/bin
+# itself on PATH, a host that has one of them installed (measured on a Linux controller:
+# /usr/bin/wezterm) answered the "CLI absent" legs with the REAL tool — not hermetic, and it
+# started a real WezTerm mux. The fallback's own tmux probe is covered the same way.
+HOSTBIN="$T_TMP/hostbin"; mkdir -p "$HOSTBIN"
+for hostdir in /bin /usr/bin; do
+  for hostexe in "$hostdir"/*; do
+    case "${hostexe##*/}" in aterm|wezterm|tmux|osascript|cmux) continue ;; esac
+    if [ -x "$hostexe" ] && [ ! -e "$HOSTBIN/${hostexe##*/}" ]; then ln -s "$hostexe" "$HOSTBIN/${hostexe##*/}" 2>/dev/null || true; fi
+  done
+done
+
+CURATED="$STUB_BIN:$HOSTBIN"
 
 # run_open <term> [extra-env...]  → OUT RC ERRTXT (forced <term> adapter).
 run_open() {
@@ -201,14 +214,14 @@ d() { env -i PATH="/bin:/usr/bin" "$@" "$BASH_BIN" -c '. "'"$LIB"'"; detect_term
 # the lifecycle adapter (no cmux on PATH → headless, NOT tmux/iterm).
 a() { env -i PATH="$1" "$BASH_BIN" -c 'unset AIGENTRY_WORKSPACE_HOST
        TMUX=/tmp/t TERM_PROGRAM=iTerm.app; . "'"$LIB"'"; _wh_adapter' 2>/dev/null; }
-[ "$(a /bin:/usr/bin)" = "headless" ] || fail "E: _wh_adapter auto-detect must stay headless (no cmux on PATH), not follow TMUX/TERM_PROGRAM"
+[ "$(a "$HOSTBIN")" = "headless" ] || fail "E: _wh_adapter auto-detect must stay headless (no cmux on PATH), not follow TMUX/TERM_PROGRAM"
 # cmux on PATH → cmux (the live orchestrator's lifecycle host).
 cat > "$STUB_BIN/cmux" <<'EOF'
 #!/usr/bin/env bash
 exit 0
 EOF
 chmod +x "$STUB_BIN/cmux"
-[ "$(a "$STUB_BIN:/bin:/usr/bin")" = "cmux" ] || fail "E: _wh_adapter auto-detect must select cmux when on PATH"
+[ "$(a "$STUB_BIN:$HOSTBIN")" = "cmux" ] || fail "E: _wh_adapter auto-detect must select cmux when on PATH"
 rm -f "$STUB_BIN/cmux"
 
 # === F: BC3 Tier classification table declared in the registry ============== #
