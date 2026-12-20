@@ -132,6 +132,48 @@ cc_has "relayed from the layer: [workspace-host] adopt REFUSED" "R01b: the layer
 cc_has "relayed from the layer: [workspace-host] close REFUSED" "R01b: the layer's close refusal reaches cleanup's output (R07)" "$CC_EVID/r01b.out"
 cc_has "an operator closes it by hand: cmux close-workspace --workspace $WS2" "R01b: the relayed line names the operator's command" "$CC_EVID/r01b.out"
 
+# A stale row must never borrow another SID's record, even after tombstoning.
+shared=F1304A05-0000-4000-8000-000000000005
+surface=F1304A05-0000-4000-8000-0000000000A5
+t_cmux_tree_line "$shared" "$surface" ttys020
+row owner-b "$shared" "$surface"
+owner_row=$(row_json)
+rc=$(cc_run_wh bind-b adopt-for-sid owner-b "$owner_row")
+cc_expect_exit "$rc" 0 "SID: B adopts the single terminal"
+cc_has "origin=adopted" "SID: B has an adopted record" "$STATE/owner-b.rec"
+cp "$STATE/owner-b.rec" "$T_TMP/b.before"
+row stale-a "$shared" OLD
+for ext in rec closed; do
+  cc_reset_logs "foreign-$ext"
+  rc=$(cc_run_cleanup "foreign-$ext" stale-a)
+  cc_expect_exit "$rc" 1 "SID: cleanup refuses A with B's $ext"
+  cc_assert_cmux_count "close-workspace" 0 "SID: no foreign close via $ext"
+  ok_if 'cmp -s "$T_TMP/b.before" "$STATE/owner-b.$ext"' "SID: B's $ext is untouched"
+  if [ "$ext" = rec ]; then
+    cc_reset_logs wrong-row
+    rc=$(cc_run_wh wrong-row close-for-sid stale-a "$owner_row")
+    cc_expect_exit "$rc" 1 "SID: B's supplied row cannot prove A"
+    cc_assert_cmux_count "close-workspace" 0 "SID: mismatched row never closes"
+    rc=$(cc_run_wh single-b close-for-sid owner-b "$owner_row")
+    cc_expect_exit "$rc" 0 "SID: B can close its sole terminal"
+    cc_assert_cmux_count "close-workspace --workspace $shared" 1 "SID: exactly one owned close"
+  fi
+done
+
+# A second terminal appears after adoption. Exercise both record states.
+sed "s/^$shared|.*/$shared|$surface|ttys020||extra/" "$T_TMP/cmux-tree.txt" > "$T_TMP/shared.tree"
+mv "$T_TMP/shared.tree" "$T_TMP/cmux-tree.txt"
+cc_reset_logs extra-after
+rc=$(cc_run_wh extra-tomb close "$shared")
+cc_expect_exit "$rc" 1 "R04: a tombstone cannot prove exclusivity"
+cc_has "terminal surfaces" "R04: refusal identifies the extra terminal" "$CC_EVID/extra-tomb.err"
+mv "$STATE/owner-b.closed" "$STATE/owner-b.rec"
+row owner-b "$shared" "$surface"
+rc=$(cc_run_cleanup extra-after owner-b)
+cc_expect_exit "$rc" 1 "R04: cleanup rechecks exclusivity after adoption"
+cc_assert_cmux_count "close-workspace" 0 "R04: neither path closed the shared workspace"
+ok_if 'cmp -s "$T_TMP/b.before" "$STATE/owner-b.rec"' "R04: refusal retains the adopted record"
+
 # ════ R01c — adopt never overwrites a record that holds identity ═════════════════════════
 t_cmux_seed r1c-sid "F1304A0C-0000-4000-8000-00000000000C"
 cp "$STATE/r1c-sid.rec" "$T_TMP/r1c.before"

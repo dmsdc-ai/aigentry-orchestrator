@@ -492,8 +492,7 @@ interface PendingSend {
  */
 function addAck(c: Ctx, rec: LinkRecord, ref: string, state: AckState, reason: RefuseReason | null,
   nowMs: number, nowIso: string): PendingSend {
-  const peer = activePeer(c.cfg, rec.peer);
-  if (peer === null) throw new CliError("STATE_INVALID", inactiveWhy(c.cfg, rec.peer));
+  const peer = requirePeer(c, rec);
   const seq = rec.acks_out.last_seq + 1;
   if (seq > SEQ_MAX) throw new CliError("STATE_INVALID", "ACK sequence exhausted for this request");
   const env = mustRender(renderEnvelope(ackFields(rec.request_id, seq, ref, c.cfg.self.label, rec.peer, nowMs,
@@ -573,9 +572,19 @@ async function oneRecord(c: Ctx, id: string, role: Role | null): Promise<LinkRec
   return recs[0]!;
 }
 
-function requirePeer(c: Ctx, rec: LinkRecord): PeerEntry {
-  const p = activePeer(c.cfg, rec.peer);
-  if (p === null) throw new CliError("STATE_INVALID", `${inactiveWhy(c.cfg, rec.peer)}; nothing changed`);
+/** Existing records cannot follow a peer retarget or a change of local identity. */
+export function boundPeer(cfg: PeerConfig, rec: LinkRecord): PeerEntry | null {
+  const p = activePeer(cfg, rec.peer);
+  return p !== null && p.target === rec.peer_target && cfg.self.label === rec.self_label ? p : null;
+}
+
+export function requirePeer({ cfg }: { cfg: PeerConfig }, rec: LinkRecord): PeerEntry {
+  const p = boundPeer(cfg, rec);
+  if (p === null) {
+    const why = activePeer(cfg, rec.peer) === null ? inactiveWhy(cfg, rec.peer)
+      : "peer target or self label differs from the stored binding";
+    throw new CliError("STATE_INVALID", `${why}; nothing changed`);
+  }
   return p;
 }
 

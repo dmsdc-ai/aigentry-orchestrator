@@ -1,0 +1,20 @@
+{
+  "schema_version": 1,
+  "sarif_sha256": "9e4d2f47a31526dbe6020ed1db22ba74015de6fee933df6dfa834dc102fcef1d",
+  "original_receipt_sha256": "9b54e8ebcee7d45e06aba0505462f0ebe0d06ece11705a55f1fe257f5c3d753a",
+  "stdout_sha256": "9e4d2f47a31526dbe6020ed1db22ba74015de6fee933df6dfa834dc102fcef1d",
+  "manifest_sha256": "fea85ace556e749eae6bdd702997b62653997e5b55a26b244a0bab43a9d42c4a",
+  "exit": 0,
+  "findings": 0,
+  "severities": {
+    "high": 0,
+    "medium": 0,
+    "low": 0,
+    "unknown": 0
+  },
+  "timed_out": false,
+  "overflow": false,
+  "signal": null,
+  "sarif_valid": true,
+  "representation": "stdout-exact"
+}

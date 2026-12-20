@@ -160,7 +160,7 @@ export M1_STDERR_FILE="$T_TMP/m1-adapter-stderr.txt"
 : > "$M1_STDERR_FILE"
 {
   printf "%s\n" "#!/usr/bin/env bash" \
-    "if [ \"\${1:-}\" = \"close\" ]; then" \
+    "if [ \"\${1:-}\" = \"close-for-sid\" ]; then" \
     "  cat \"\$M1_STDERR_FILE\" >&2" \
     "  exit 1" \
     "fi" \

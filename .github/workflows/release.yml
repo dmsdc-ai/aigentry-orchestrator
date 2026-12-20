@@ -1042,7 +1042,7 @@ jobs:
         env:
           RELEASE_VERSION: ${{ steps.identity.outputs.version }}
           # Replace only after maintainer review of exact portable policy bytes and exception rationale.
-          RELEASE_SECURITY_POLICY_SHA256: 679c16822593121373f7ae71fb71148b03e3d1fc63007638d01b7b39402b2e88
+          RELEASE_SECURITY_POLICY_SHA256: 1a4fa7ebff6054bbafc6dc5603976de1d13e6ac979de9543667f70779d703da2
           RELEASE_SECURITY_COMMIT: ${{ github.sha }}
         run: node scripts/release-admission.mjs --root "$GITHUB_WORKSPACE" --version "$RELEASE_VERSION"
 

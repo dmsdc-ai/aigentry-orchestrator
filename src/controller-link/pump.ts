@@ -37,7 +37,7 @@ import { sanitizeBody } from "../report/envelope.js";
 import { atomicWrite } from "../session/persistence/atomic-write.js";
 import { INJECT_TIMEOUT_MS, defaultPidAlive, submitOutcome, teleptyChildEnv, type InjectResult } from "../report/pump.js";
 import {
-  AUDIT_MAX_PAGES, AUDIT_TIMEOUT_MS, CliError, EXIT, activePeer, corroborate, defaultAuditReader, loadPeerConfig, nextActionFor,
+  AUDIT_MAX_PAGES, AUDIT_TIMEOUT_MS, CliError, EXIT, boundPeer, requirePeer, corroborate, defaultAuditReader, loadPeerConfig, nextActionFor,
   sentAt, type AuditReader, type CliDeps, type PeerConfig,
 } from "./cli.js";
 import {
@@ -326,9 +326,8 @@ async function applyStall(c: PumpCtx, rec: LinkRecord, step: Extract<Step, { kin
 }
 
 async function doProbe(c: PumpCtx, rec: LinkRecord, step: Extract<Step, { kind: "probe" }>): Promise<void> {
-  const peer = activePeer(c.cfg, rec.peer);
-  if (peer === null) return;
   const p = await underSameStep<PendingSend>(c, rec, step, (cur, nowIso, nowMs) => {
+    const peer = requirePeer(c, cur);
     const next = clone(cur);
     const n = Math.max(0, ...Object.values(next.probes_out).map((x) => x.last_seq)) + 1;
     if (n > SEQ_MAX) throw new CliError("STATE_INVALID", "PROBE sequence exhausted for this request");
@@ -352,11 +351,10 @@ async function doProbe(c: PumpCtx, rec: LinkRecord, step: Extract<Step, { kind: 
 }
 
 async function doResend(c: PumpCtx, rec: LinkRecord, step: Extract<Step, { kind: "resend" }>): Promise<void> {
-  const peer = activePeer(c.cfg, rec.peer);
-  if (peer === null) return;
   const raw = await c.store.readRaw(step.sha256);
   if (raw === null) throw new StoreError("STORE_CORRUPT", "a message's raw file is missing");
   const p = await underSameStep<PendingSend>(c, rec, step, (cur, nowIso, nowMs) => {
+    const peer = requirePeer(c, cur);
     const next = clone(cur);
     const entry = next.messages[step.key];
     if (entry === undefined || entry.sha256 !== step.sha256) return null;
@@ -431,7 +429,7 @@ export function renderControllerNotice(rec: LinkRecord, kind: NoticeKind, n: num
     stalled: "reconciliation stopped; nothing more is sent automatically; a human decides (resend or close)",
     conflict: "two corroborated copies of one message have different bytes; nothing was sent; held for a human",
     refused: `the peer refused this request (reason=${reason})`,
-    peer_unconfigured: 'the peer is not configured with link "v1"; nothing is sent for this record and its state is kept',
+    peer_unconfigured: 'the peer is not configured with link "v1"; nothing is sent for this record and its state is kept. The peer target and self label must match the stored values',
     corroborated: `a ${rec.role === "receiver" ? "REQUEST" : "REPLY"} from the peer stored unverified is now corroborated by ` +
       "this machine's telepty audit; it has not been shown or applied; this notice repeats until the record shows it was picked up",
     reply_awaiting: "a REPLY from the peer was applied by ingest or pickup but is not yet recorded as handled; " +
@@ -619,7 +617,7 @@ export async function pumpOnce(deps: PumpDeps): Promise<PassResult> {
     deps, cfg, store, owner: `${deps.proc.pid}@${deps.proc.host}`, t0, res, runner,
     audit: deps.auditWith === undefined ? deps.audit : deps.auditWith(runner),
     notice: deps.noticeWith === undefined ? deps.notice : deps.noticeWith(runner),
-    facts: (rec, nowMs) => ({ nowMs, peerActive: activePeer(cfg, rec.peer) !== null, goneOwners: goneOwnersOf(rec, deps) }),
+    facts: (rec, nowMs) => ({ nowMs, peerActive: boundPeer(cfg, rec) !== null, goneOwners: goneOwnersOf(rec, deps) }),
   };
   const records = (await store.list()).sort(byVisitKey);
   res.records = records.length;
@@ -778,8 +776,7 @@ async function humanResend(c: SendCtx, id: string, reason: string): Promise<numb
   if (recs.length > 1) throw new CliError("STATE_INVALID", `request ${id} names more than one record`);
   const found = recs[0]!;
   if (found.state !== "stalled") throw new CliError("STATE_INVALID", `request ${id} is '${found.state}', resend needs 'stalled'`);
-  const peer = activePeer(c.cfg, found.peer);
-  if (peer === null) throw new CliError("STATE_INVALID", `peer ${found.peer} is not configured with link v1; nothing changed`);
+  requirePeer(c, found);
   const key = resendTarget(found);
   if (key === null) throw new CliError("STATE_INVALID", `request ${id} has no unsettled message of yours to re-send; use close`);
   const sha = found.messages[key]!.sha256;
@@ -787,6 +784,7 @@ async function humanResend(c: SendCtx, id: string, reason: string): Promise<numb
   if (raw === null) throw new StoreError("STORE_CORRUPT", "a message's raw file is missing");
   const p = await c.store.mutate<PendingSend>(refOf(found), (cur, m) => {
     if (cur === null || cur.state !== "stalled") throw new CliError("STATE_INVALID", `request ${id} is no longer 'stalled'`);
+    const peer = requirePeer(c, cur);
     if (resendTarget(cur) !== key || cur.messages[key]!.sha256 !== sha) throw new CliError("STATE_INVALID", `request ${id} changed; nothing sent`);
     const next = clone(cur);
     const entry = next.messages[key]!;
@@ -819,7 +817,7 @@ export async function runResendCli(argv: readonly string[], deps: CliDeps): Prom
     const store = new ControllerLinkStore({ root: resolveStoreRoot(deps.env, deps.packageRoot), clock: deps.clock });
     const c: SendCtx = {
       deps, cfg, store, owner: `${deps.proc.pid}@${deps.proc.host}`,
-      facts: (rec, nowMs) => ({ nowMs, peerActive: activePeer(cfg, rec.peer) !== null, goneOwners: new Set<string>() }),
+      facts: (rec, nowMs) => ({ nowMs, peerActive: boundPeer(cfg, rec) !== null, goneOwners: new Set<string>() }),
     };
     return await humanResend(c, a.requestId, a.reason);
   } catch (e) {

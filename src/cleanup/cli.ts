@@ -405,12 +405,15 @@ function adoptBeforeTeardown(sid: string, json: string): void {
 }
 
 function closeWorkspaceFor(sid: string, json: string): boolean {
-  const hostId = chomp(wh(["lookup", sid, json]).stdout);
-  if (!hostId) {
+  // Keep the SID and saved row through proof and mutation. A handle alone
+  // can resolve to another session after teardown.
+  const closed = captureBoth(WH_CLI, ["close-for-sid", sid, json, "--report-host-id"]);
+  const mapped = chomp(closed.stdout);
+  if (closed.status === 0 && !mapped) {
     log(`no workspace host id mapped for ${sid}; skipping`);
     return true;
   }
-  const closed = captureBoth(WH_CLI, ["close", hostId]);
+  const hostId = mapped || "by sid";
   if (closed.status === 0) {
     log(`workspace host closed: ${sid} (${hostId})`);
     return true;
@@ -819,8 +822,8 @@ function cleanupOne(sid: string, force: boolean): number {
     // telepty-orphan: gone from telepty but the terminal surface may still be
     // alive (idle worker deregistered → cmux workspace lingers, #323/#340). Step 4
     // requires BOTH surfaces cleaned regardless of telepty state. `info` is EMPTY
-    // here, so close BY SID (close-for-sid) — closeWorkspaceFor(sid, "") would
-    // silent-no-op. DELETE backup still runs to drop any registry residue.
+    // here, so allow the orphan lookup and title checks in close-for-sid.
+    // DELETE backup still runs to drop any registry residue.
     log(`session not in telepty list: ${sid} (already cleaned or never registered); closing terminal surface by sid`);
     // #1162: no observed session, so no owner to corroborate — never a metadata clear.
     log(`agent-meta clear skipped: ${sid} (no-observed-session)`);

@@ -323,7 +323,8 @@ The kinds, each with its exact description:
   the refuse code the record holds; when it holds none: the peer refused
   this request (reason=-)
 - `PEER_UNCONFIGURED` — the peer is not configured with link "v1"; nothing
-  is sent for this record and its state is kept
+  is sent for this record and its state is kept. The peer target and
+  self label must match the stored values
 - `CORROBORATED` — at the receiver: a REQUEST from the peer stored
   unverified is now corroborated by this machine's telepty audit; it has
   not been shown or applied; this notice repeats until the record shows it

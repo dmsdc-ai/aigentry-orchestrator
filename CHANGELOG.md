@@ -7,6 +7,40 @@ extracts the matching section as the GitHub Release notes, so a publish fails
 without one. Unreleased harness work is still grouped under a dated
 `## [<YYYY-MM-DD>]` section beneath the ongoing `## [Unreleased]` working set.
 
+## [0.2.9]
+
+### Added
+
+- Controllers can exchange requests and replies with configured peers over
+  telepty (#1291). See `docs/setup/controller-link.md` for setup and pickup.
+  The store retains records indefinitely.
+- The reconciler checks pending requests, retries eligible sends and reminds
+  controllers about replies awaiting pickup. Boot handoffs list open controller
+  requests before task rows (#1294).
+
+### Changed
+
+- **Warp workers require tmux** on the PATH of both the launcher and cleanup
+  processes (#1304). Warp displays the attached session. The terminal adapter
+  uses tmux to read the screen, check liveness and close the worker. Without
+  tmux, Warp launch exits with status 2. See `docs/setup/worker-focus.md`.
+- Worker login guidance limits reuse of an existing CLI login to the same
+  machine and user in a verified isolated worker bound to the approved task,
+  session ID and attempt (#1302).
+
+### Fixed
+
+- A registered explicit adapter takes precedence over terminal detection.
+  Workers get a usable TERM when the parent supplies an empty value or
+  `dumb`. A failed spawn returns a nonzero status without a session ID (#1303).
+- Cleanup checks ownership before closing a cmux workspace. Workers hosted
+  elsewhere no longer inherit the controller’s cmux variables (#1304).
+
+### Known limitations
+
+Codex readiness remains unresolved on macOS (#1320) and Linux (#1323).
+A successful launch alone does not establish readiness. Phase B is excluded.
+
 ## [0.2.8] - 2026-11-22
 
 Hotfix for task #1293. Installing this package used to install a second, old

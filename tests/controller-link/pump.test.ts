@@ -1079,3 +1079,61 @@ test("CL3-04: the production notice port runs through the pass runner with its t
   assert.equal(seen.length, 3, "retried");
   assert.equal((await rec(h, outbox(other))).notices.n, 1);
 });
+
+for (const [change, label, target] of [
+  ["remote target", SELF, "orchestrator@other-box"],
+  ["self label", "other", PEER_TARGET],
+] as const) {
+  test(`stored binding blocks ${change} drift until restored`, async (t) => {
+    const h = harness(t);
+    const file = String(h.deps.env.AIGENTRY_CONTROLLER_PEERS);
+    const original = fs.readFileSync(file);
+    const retry = randomUUID(), probe = randomUUID(), manual = randomUUID(), reply = randomUUID(), refusedReply = randomUUID();
+    const request = await seedSender(h, retry, "send_refused", [attempt(1, T0, "refused_definite")]);
+    await seedSender(h, probe, "sent", [attempt(1, T0, "handed_over")]);
+    const stalled = await seedSender(h, manual, "stalled", [attempt(1, T0, "unknown")]);
+    await seedReceiver(h, reply, "accepted");
+    await seedReceiver(h, refusedReply, "accepted");
+    const body = path.join(h.base, "reply.md");
+    fs.writeFileSync(body, "private reply body");
+    const sendReply = (id: string) => runCli(["reply", "--request", id, "--outcome", "done", "--final", "--body-file", body], h.deps);
+    h.replies.push(refused());
+    assert.equal(await sendReply(refusedReply), 11);
+    const replyText = lastArg(h.calls[0]!);
+    h.calls.length = 0;
+
+    fs.writeFileSync(file, JSON.stringify({ v: 1, self: { label, controller_sid: SID }, peers: { linux: { target, link: "v1" } } }));
+    const before = await rec(h, inbox(reply));
+    const answer = (to: string) => {
+      const e = envelope(fields("PROBE", reply, PEER, to, { ref: "REQUEST-1" }));
+      return runCli(["ingest"], { ...h.deps, readStdin: async () => Buffer.from(e.text) });
+    };
+    const resend = () => runResendCli(["--request", manual, "--reason", "operator retry"], h.deps);
+    assert.equal(await answer(label), 3);
+    assert.equal(await sendReply(reply), 3);
+    assert.equal(await resend(), 3);
+    assert.equal(await runCli(["probe", "--request", probe], h.deps), 3);
+    assert.deepEqual(await rec(h, inbox(reply)), before);
+    assert.match(h.err.join("\n"), /stored binding/);
+    assert.doesNotMatch(h.err.join("\n"), /other-box|linux-box|private reply body/);
+    h.now.ms += 5 * MIN;
+    assert.equal(await pump(h), 0);
+    assert.equal(h.calls.length, 0);
+    assert.equal((await rec(h, outbox(retry))).messages["REQUEST-1"]!.sends!.length, 1);
+    assert.deepEqual((await rec(h, outbox(probe))).probes_out, {});
+    assert.equal((await rec(h, inbox(refusedReply))).messages["REPLY-1"]!.sends!.length, 1);
+
+    fs.writeFileSync(file, original);
+    assert.equal(await pump(h), 0);
+    assert.deepEqual(sentEnvelopes(h).map((f) => f.kind).sort(), ["PROBE", "REPLY", "REQUEST"]);
+    assert.ok(h.calls.some((c) => lastArg(c) === request.text));
+    assert.ok(h.calls.some((c) => lastArg(c) === replyText));
+    assert.equal(await resend(), 0);
+    assert.equal(lastArg(h.calls.at(-1)!), stalled.text);
+    assert.equal(await answer(SELF), 0);
+    assert.equal(sentEnvelopes(h).at(-1)!.kind, "ACK");
+    assert.equal(await sendReply(reply), 0);
+    for (const c of h.calls) assert.equal(c.argv.at(-2), PEER_TARGET);
+    for (const f of sentEnvelopes(h)) assert.deepEqual([f.from, f.to], [SELF, PEER]);
+  });
+}
