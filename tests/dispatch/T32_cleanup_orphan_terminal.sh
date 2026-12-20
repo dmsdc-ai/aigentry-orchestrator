@@ -70,4 +70,28 @@ grep -q "DELETE" "$CURL_LOG" \
   || fail "DELETE backup not invoked on telepty-miss. curl log:
 $(cat "$CURL_LOG")"
 
+# task 1304 r6 (F01) — the REAL close path for the same orphan shape: the seam stub and the
+# re-source guard are removed, so session-cleanup reaches bin/wh-cli.sh and the real layer.
+# A cmux workspace titled with a sid this layer never RECORDED is not closed by the layer:
+# cleanup exits non-zero (never "cleaned") and no close-workspace reaches cmux.
+unset -f wh_close_for_sid
+unset WORKSPACE_HOST_SH_LOADED
+CMUX_CALLS="$T_TMP/cmux-calls.log"; : > "$CMUX_CALLS"
+cat > "$STUB_BIN/cmux" <<EOF
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >> "$CMUX_CALLS"
+$T_CMUX_TREE_ROUTE
+if [ "\$1" = "--json" ] && [ "\$2" = "list-workspaces" ]; then
+  printf '%s' '{"workspaces":[{"ref":"workspace:32","title":"$ORPHAN","current_directory":"$AIGENTRY_ROLE_SANDBOX_DIR/$ORPHAN"}]}'
+fi
+exit 0
+EOF
+chmod +x "$STUB_BIN/cmux"
+set +e
+AIGENTRY_WORKSPACE_HOST=cmux "$BASH_BIN" "$CLEANUP" "$ORPHAN" >/dev/null 2>&1; rc=$?
+set -e
+[ "$rc" -ne 0 ] || fail "r6: cleanup of an unrecorded, titled orphan exited 0 (reported as cleaned)"
+grep -q 'close-workspace' "$CMUX_CALLS" && fail "r6: an unrecorded orphan's workspace was closed. calls:
+$(cat "$CMUX_CALLS")"
+
 echo "T32 PASS"

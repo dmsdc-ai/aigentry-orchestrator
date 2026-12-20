@@ -1,0 +1,158 @@
+{
+  "schema_version": 1,
+  "release_group": "release-1304",
+  "release_task": 1304,
+  "package": "@dmsdc-ai/aigentry-orchestrator",
+  "version": "0.2.9",
+  "base_tag": "v0.2.8",
+  "base_commit": "da54fed55fea1cbf454637e08133522a838a813a",
+  "tasks": [
+    {
+      "task_id": 1291,
+      "disposition": "shipping",
+      "scope": "Peer controller messaging, record storage, dispatch, reply pickup and setup instructions. Records do not expire automatically.",
+      "paths": [
+        "bin/controller-link.sh",
+        "bin/init/manifest.mjs",
+        "docs/setup/controller-link.md",
+        "src/controller-link/cli.ts",
+        "src/controller-link/envelope.ts",
+        "src/controller-link/send.ts",
+        "src/controller-link/store.ts",
+        "src/dispatch/cli.ts",
+        "src/dispatch/task-queue-read.ts",
+        "src/dispatch/usage.ts",
+        "tests/controller-link/cli.test.ts",
+        "tests/controller-link/envelope.test.ts",
+        "tests/controller-link/fake-telepty.ts",
+        "tests/controller-link/send.test.ts",
+        "tests/controller-link/simulation.test.ts",
+        "tests/controller-link/store.test.ts",
+        "tests/dispatch/peer-target.test.ts",
+        "tests/packaging/installed-boot-selector.test.mjs",
+        "tests/packaging/orchestrator-boot-wizard.test.mjs",
+        "tooling/instructions/roles/orchestrator.md"
+      ],
+      "evidence": [
+        {
+          "path": "release/0.2.9-dispositions.md",
+          "sha256": "5efcceba157ffaba1f54b3b85c72cc4f822e615e04f5f4039238b5fee71f4268"
+        }
+      ]
+    },
+    {
+      "task_id": 1294,
+      "disposition": "shipping",
+      "scope": "Reconciler probes, bounded retries and pickup reminders, with open controller requests listed first in boot handoffs.",
+      "paths": [
+        "src/context-handoff/cli.ts",
+        "src/context-handoff/compose.ts",
+        "src/context-handoff/enrich.ts",
+        "src/controller-link/decide.ts",
+        "src/controller-link/pump.ts",
+        "src/orchestrator-boot/cli.ts",
+        "src/reconciler/cli.ts",
+        "src/report/pump.ts",
+        "tests/context-handoff/enrich-controller-link.test.ts",
+        "tests/controller-link/decide.test.ts",
+        "tests/controller-link/pump.test.ts",
+        "tests/dispatch/reconciler-controller-link.test.ts"
+      ],
+      "evidence": [
+        {
+          "path": "release/0.2.9-dispositions.md",
+          "sha256": "5efcceba157ffaba1f54b3b85c72cc4f822e615e04f5f4039238b5fee71f4268"
+        }
+      ]
+    },
+    {
+      "task_id": 1302,
+      "disposition": "shipping",
+      "scope": "Guidance for existing logins on the same machine and account, restricted to verified isolation for the approved task, session and attempt. Documentation only.",
+      "paths": [
+        "docs/rules.md"
+      ],
+      "evidence": [
+        {
+          "path": "release/0.2.9-dispositions.md",
+          "sha256": "5efcceba157ffaba1f54b3b85c72cc4f822e615e04f5f4039238b5fee71f4268"
+        }
+      ]
+    },
+    {
+      "task_id": 1303,
+      "disposition": "shipping",
+      "scope": "Explicit adapter selection, worker TERM fallback and failed spawn handling without a session ID.",
+      "paths": [
+        "src/session/open-session/cli.ts",
+        "src/session/worker-sandbox.ts",
+        "tests/session/open-session-adapter.test.ts",
+        "tests/session/worker-sandbox-term.test.ts"
+      ],
+      "evidence": [
+        {
+          "path": "release/0.2.9-dispositions.md",
+          "sha256": "5efcceba157ffaba1f54b3b85c72cc4f822e615e04f5f4039238b5fee71f4268"
+        }
+      ]
+    },
+    {
+      "task_id": 1304,
+      "disposition": "shipping",
+      "scope": "Session adapter records, Warp display with tmux control, screen reads, cmux ownership checks, cleanup and release metadata. Warp requires tmux. Codex readiness remains open on macOS (#1320) and Linux (#1323). Phase B is excluded.",
+      "paths": [
+        ".github/workflows/release.yml",
+        "CHANGELOG.md",
+        "bin/current_screen.py",
+        "bin/lib/platform-unix.sh",
+        "bin/lib/workspace-host.sh",
+        "bin/wh-cli.sh",
+        "docs/adr/2026-11-23-terminal-layer-warp-parity.md",
+        "docs/setup/worker-focus.md",
+        "package-lock.json",
+        "package.json",
+        "release/0.2.9-dispositions.md",
+        "release/0.2.9.json",
+        "release/security/0.2.9/blobs/2561bb18967ac671c87eb28aff8acaf32509127f0635252e09e040aa5ea27d6b",
+        "release/security/0.2.9/blobs/4864a161dc1c46aaa06c0d800889d34a64b7cede3197304a25250e0273da5502",
+        "release/security/0.2.9/blobs/9e4d2f47a31526dbe6020ed1db22ba74015de6fee933df6dfa834dc102fcef1d",
+        "release/security/0.2.9/policy.json",
+        "release/tasks.json",
+        "src/cleanup/cli.ts",
+        "tests/dispatch/T104_wh_cli_conformance.sh",
+        "tests/dispatch/T1304_adopt_records_guard.sh",
+        "tests/dispatch/T1304_cmux_binding_guard.sh",
+        "tests/dispatch/T1304_controller_surface_guard.sh",
+        "tests/dispatch/T1304_ownership_guard.sh",
+        "tests/dispatch/T1304_readiness_layer_reader.sh",
+        "tests/dispatch/T1304_warp_tmux_layer.sh",
+        "tests/dispatch/T133_spawn_cwd_injection.sh",
+        "tests/dispatch/T160_cleanup_close_evidence.sh",
+        "tests/dispatch/T161_cleanup_close_exit_batch.sh",
+        "tests/dispatch/T162_cleanup_orphan_close.sh",
+        "tests/dispatch/T23_workspace_host_adapter.sh",
+        "tests/dispatch/T25_warp_adapter_degrade.sh",
+        "tests/dispatch/T27_sole_close_idempotent.sh",
+        "tests/dispatch/T32_cleanup_orphan_terminal.sh",
+        "tests/dispatch/T33_orphan_lookup_by_title.sh",
+        "tests/dispatch/T53_wh_cmux_open_contract.sh",
+        "tests/dispatch/T54_wh_warp_open_contract.sh",
+        "tests/dispatch/T55_wh_legacy_terminal_open_contract.sh",
+        "tests/dispatch/agent-metadata/g2c-pinned-clear.test.mjs",
+        "tests/dispatch/cleanup-close-lib.sh",
+        "tests/dispatch/lib.sh",
+        "tests/dispatch/run-all.sh",
+        "tests/dispatch/stubs/cmux-tree",
+        "tests/dispatch/stubs/tmux",
+        "tests/report/mandatory-report-1170.fakes.mjs",
+        "tooling/instructions/CONSTITUTION.md"
+      ],
+      "evidence": [
+        {
+          "path": "release/0.2.9-dispositions.md",
+          "sha256": "5efcceba157ffaba1f54b3b85c72cc4f822e615e04f5f4039238b5fee71f4268"
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,649 @@
+{
+  "schema_version": 1,
+  "release": {
+    "package": "@dmsdc-ai/aigentry-orchestrator",
+    "version": "0.2.9",
+    "group": "release-1304",
+    "task": 1304,
+    "planning_manifest_sha256": "8e1771c7373ba37e2067f06f85634bc89d0a524432beed62a646bbcc3ce322f9"
+  },
+  "candidate": {
+    "inventory_sha256": "1ea2191cb647d1316484e3d4a02b77bebf1f9bec356cc80e2a0bcf3babaeb5a0",
+    "source_ids": [
+      "src-00001",
+      "src-00002",
+      "src-00003",
+      "src-00004",
+      "src-00005",
+      "src-00006",
+      "src-00007",
+      "src-00008",
+      "src-00009",
+      "src-00010",
+      "src-00011",
+      "src-00012",
+      "src-00013",
+      "src-00014",
+      "src-00015",
+      "src-00016",
+      "src-00017",
+      "src-00018",
+      "src-00019",
+      "src-00020",
+      "src-00021",
+      "src-00022",
+      "src-00023",
+      "src-00024",
+      "src-00025",
+      "src-00026",
+      "src-00027",
+      "src-00028",
+      "src-00029",
+      "src-00030",
+      "src-00031",
+      "src-00032",
+      "src-00033",
+      "src-00034",
+      "src-00035",
+      "src-00036",
+      "src-00037",
+      "src-00038",
+      "src-00039",
+      "src-00040",
+      "src-00041",
+      "src-00042",
+      "src-00043",
+      "src-00044",
+      "src-00045",
+      "src-00046",
+      "src-00047",
+      "src-00048",
+      "src-00049",
+      "src-00050",
+      "src-00051",
+      "src-00052",
+      "src-00053",
+      "src-00054",
+      "src-00055",
+      "src-00056",
+      "src-00057",
+      "src-00058",
+      "src-00059",
+      "src-00060",
+      "src-00061",
+      "src-00062",
+      "src-00063",
+      "src-00064",
+      "src-00065"
+    ],
+    "dependency_ids": [
+      "dep-package-lock-json",
+      "dep-package-json"
+    ]
+  },
+  "scan": {
+    "sarif_id": "sarif",
+    "receipt_id": "receipt",
+    "projected_ids": [
+      "src-00001",
+      "src-00002",
+      "src-00003",
+      "src-00004",
+      "src-00005",
+      "src-00006",
+      "src-00007",
+      "src-00008",
+      "src-00009",
+      "src-00010",
+      "src-00011",
+      "src-00012",
+      "src-00013",
+      "src-00014",
+      "src-00015",
+      "src-00016",
+      "src-00017",
+      "src-00018",
+      "src-00019",
+      "src-00020",
+      "src-00021",
+      "src-00022",
+      "src-00023",
+      "src-00024",
+      "src-00025",
+      "src-00026",
+      "src-00027",
+      "src-00028",
+      "src-00029",
+      "src-00030",
+      "src-00031",
+      "src-00032",
+      "src-00033",
+      "src-00034",
+      "src-00035",
+      "src-00036",
+      "src-00037",
+      "src-00038",
+      "src-00039",
+      "src-00040",
+      "src-00041",
+      "src-00042",
+      "src-00043",
+      "src-00044",
+      "src-00045",
+      "src-00046",
+      "src-00047",
+      "src-00048",
+      "src-00049",
+      "src-00050",
+      "src-00051",
+      "src-00052",
+      "src-00053",
+      "src-00054",
+      "src-00055",
+      "src-00056",
+      "src-00057",
+      "src-00058",
+      "src-00059",
+      "src-00060",
+      "src-00061",
+      "src-00062",
+      "src-00063",
+      "src-00064",
+      "src-00065"
+    ],
+    "scope_id": "scope"
+  },
+  "files": [
+    {
+      "id": "src-00001",
+      "kind": "source",
+      "path": "bin/controller-link.sh",
+      "bytes": 1490,
+      "sha256": "51e8f66f892869dd75004df525d55f88591e4d8cc6e7909dcf2de5c4c3a67c0a"
+    },
+    {
+      "id": "src-00002",
+      "kind": "source",
+      "path": "bin/current_screen.py",
+      "bytes": 15082,
+      "sha256": "06611ff6fe7daa6366dff2a55f527802d4203832984952739f2d05ac082f955e"
+    },
+    {
+      "id": "src-00003",
+      "kind": "source",
+      "path": "bin/init/manifest.mjs",
+      "bytes": 9847,
+      "sha256": "02408c4a2aa03db340ca3140393244f7f75c119d097b0bd31ae0e196cc480d05"
+    },
+    {
+      "id": "src-00004",
+      "kind": "source",
+      "path": "bin/lib/platform-unix.sh",
+      "bytes": 11618,
+      "sha256": "68db3ba5143364c818f71a6e122048d2c304a5646140b2ef9be48c5e83a97dd9"
+    },
+    {
+      "id": "src-00005",
+      "kind": "source",
+      "path": "bin/lib/workspace-host.sh",
+      "bytes": 145497,
+      "sha256": "064d29d055aa14908f5cde2a4cbed159f8bbc921ff02f17056493e07b7c5c0fe"
+    },
+    {
+      "id": "src-00006",
+      "kind": "source",
+      "path": "bin/wh-cli.sh",
+      "bytes": 11781,
+      "sha256": "4bec63ea093c35e1c6ca9885e309cc7cb01ba45667156f1d21ee783a02223de4"
+    },
+    {
+      "id": "dep-package-lock-json",
+      "kind": "dependency",
+      "path": "package-lock.json",
+      "bytes": 24447,
+      "sha256": "40149a08832e4ec5e3debcb5f59d7fbbbdeca856fb3119e3d11b28e393e118ce"
+    },
+    {
+      "id": "dep-package-json",
+      "kind": "dependency",
+      "path": "package.json",
+      "bytes": 2589,
+      "sha256": "cddbe813dd561b1c8f873f6e250469a55aa7231870655aecd4104a2c4c6ec672"
+    },
+    {
+      "id": "src-00007",
+      "kind": "source",
+      "path": "src/cleanup/cli.ts",
+      "bytes": 50641,
+      "sha256": "4131b8d227ccd592c05745ff708854dc6768097b436e165d8ed79a5ab317f624"
+    },
+    {
+      "id": "src-00008",
+      "kind": "source",
+      "path": "src/context-handoff/cli.ts",
+      "bytes": 13449,
+      "sha256": "0cae16cdf65c666094d4295564b1e261dfd0cff55cc0899f68fea9cccfd331d8"
+    },
+    {
+      "id": "src-00009",
+      "kind": "source",
+      "path": "src/context-handoff/compose.ts",
+      "bytes": 9505,
+      "sha256": "d5f1db19ea2df1688d193cf58845186e7af195109ffaae1828a286123c870e99"
+    },
+    {
+      "id": "src-00010",
+      "kind": "source",
+      "path": "src/context-handoff/enrich.ts",
+      "bytes": 9652,
+      "sha256": "2b240a7c18de32c30abce607edd9e224167ba90d3023472389710aae39ac1b6d"
+    },
+    {
+      "id": "src-00011",
+      "kind": "source",
+      "path": "src/controller-link/cli.ts",
+      "bytes": 82697,
+      "sha256": "b64a26e5e465d26a3087a27f7436f332108388dbb76a0f309e64eee206afa015"
+    },
+    {
+      "id": "src-00012",
+      "kind": "source",
+      "path": "src/controller-link/decide.ts",
+      "bytes": 29839,
+      "sha256": "7454db996dc8a9c2c9838f6275c6a531827bf68dc8a676c687b6f9c303ffb6e6"
+    },
+    {
+      "id": "src-00013",
+      "kind": "source",
+      "path": "src/controller-link/envelope.ts",
+      "bytes": 18903,
+      "sha256": "3f55f4403afaa933b5548e2a02e28de6a4b2c18955f79a759b18ee9208d8d11a"
+    },
+    {
+      "id": "src-00014",
+      "kind": "source",
+      "path": "src/controller-link/pump.ts",
+      "bytes": 43441,
+      "sha256": "b095056a64a4581319bf4cefcc0c6d843adf55252c1d5e323e479bb59191c7a6"
+    },
+    {
+      "id": "src-00015",
+      "kind": "source",
+      "path": "src/controller-link/send.ts",
+      "bytes": 13260,
+      "sha256": "e9d0ed5a857dcea3e5b7a90fc3b7b0c7c88c601435d36aef4bf0c9119c94c176"
+    },
+    {
+      "id": "src-00016",
+      "kind": "source",
+      "path": "src/controller-link/store.ts",
+      "bytes": 39701,
+      "sha256": "e76ebfeab9d74a0af93db4ea464c80fa551b96298c3e809001e7b29d0a3e4dec"
+    },
+    {
+      "id": "src-00017",
+      "kind": "source",
+      "path": "src/dispatch/cli.ts",
+      "bytes": 156314,
+      "sha256": "98f0c976e5f053d2ca4d1a13ac998230785f7e214f39e42e08abc8c4b7473a1b"
+    },
+    {
+      "id": "src-00018",
+      "kind": "source",
+      "path": "src/dispatch/task-queue-read.ts",
+      "bytes": 2498,
+      "sha256": "5ef6bf97db1c1e81e404d12445cb49a70f834d64c8232dd6ee99093725fd4d57"
+    },
+    {
+      "id": "src-00019",
+      "kind": "source",
+      "path": "src/dispatch/usage.ts",
+      "bytes": 14876,
+      "sha256": "c1ef18c10cea2325c659ee0be1a9188c732c6139aa53d030e68765cf0ed86050"
+    },
+    {
+      "id": "src-00020",
+      "kind": "source",
+      "path": "src/orchestrator-boot/cli.ts",
+      "bytes": 67420,
+      "sha256": "c0756247c5d810264e801117d3af0d1190869aa770c48b3b4ca1c84f635c4fc1"
+    },
+    {
+      "id": "src-00021",
+      "kind": "source",
+      "path": "src/reconciler/cli.ts",
+      "bytes": 80165,
+      "sha256": "4cbcd46a0106471ddc659bbaaf7a480f349c55496b2ddac155294dce32100c3d"
+    },
+    {
+      "id": "src-00022",
+      "kind": "source",
+      "path": "src/report/pump.ts",
+      "bytes": 48841,
+      "sha256": "3a2f5c0a2be18bc6f8dc3553ded02dc730f7b6b4f7fc93f42b071a49ade60a39"
+    },
+    {
+      "id": "src-00023",
+      "kind": "source",
+      "path": "src/session/open-session/cli.ts",
+      "bytes": 25114,
+      "sha256": "10aaec7d3e9b8d2b40749c98d9f8d69fbab1788194c4011eb84c73e0c5c9d60f"
+    },
+    {
+      "id": "src-00024",
+      "kind": "source",
+      "path": "src/session/worker-sandbox.ts",
+      "bytes": 46649,
+      "sha256": "68af2b187c42fa2bff9946f309461ed829153764d26a1278be253cb26c830d5f"
+    },
+    {
+      "id": "src-00025",
+      "kind": "source",
+      "path": "tests/context-handoff/enrich-controller-link.test.ts",
+      "bytes": 15739,
+      "sha256": "cf9ff8b7c31166c97fedbea0e79613d717ecd4ff790380af600873dfc199dd04"
+    },
+    {
+      "id": "src-00026",
+      "kind": "source",
+      "path": "tests/controller-link/cli.test.ts",
+      "bytes": 100067,
+      "sha256": "a427b73027d2cac4d4503b01cf0d1fd947e76794b10411ce1110d557575c7c9c"
+    },
+    {
+      "id": "src-00027",
+      "kind": "source",
+      "path": "tests/controller-link/decide.test.ts",
+      "bytes": 49572,
+      "sha256": "df4706d0145a13db1b27bae0d3ebb5bfd4cb323fe4d3fa63257d8d3deb1c52cd"
+    },
+    {
+      "id": "src-00028",
+      "kind": "source",
+      "path": "tests/controller-link/envelope.test.ts",
+      "bytes": 26275,
+      "sha256": "3f63253600513e147e4536afd5bdf42279fe5929d0a817050b8f988f68026042"
+    },
+    {
+      "id": "src-00029",
+      "kind": "source",
+      "path": "tests/controller-link/fake-telepty.ts",
+      "bytes": 15353,
+      "sha256": "9f38c5a8635371f819e96e890dca106038feaaf4af969486c515d1b4be7447cf"
+    },
+    {
+      "id": "src-00030",
+      "kind": "source",
+      "path": "tests/controller-link/pump.test.ts",
+      "bytes": 63241,
+      "sha256": "9e0670db1080f52eea0fc10018095ada69cefdff820ca14a894a3e46cbdc4774"
+    },
+    {
+      "id": "src-00031",
+      "kind": "source",
+      "path": "tests/controller-link/send.test.ts",
+      "bytes": 14278,
+      "sha256": "e44d8b6b94b05b1e264ed73b7473849fbfbb09ddf3fb2339c7a0b6e766e72bb9"
+    },
+    {
+      "id": "src-00032",
+      "kind": "source",
+      "path": "tests/controller-link/simulation.test.ts",
+      "bytes": 66455,
+      "sha256": "0e60eed85f7591cef677846fc04b1535a2d2b5f5aed209976e6c1f7e39a57540"
+    },
+    {
+      "id": "src-00033",
+      "kind": "source",
+      "path": "tests/controller-link/store.test.ts",
+      "bytes": 32227,
+      "sha256": "4b6172eab4599625fe4ff9e2548223a20a6eca91899fd9ac6d9717e73b09f666"
+    },
+    {
+      "id": "src-00034",
+      "kind": "source",
+      "path": "tests/dispatch/T104_wh_cli_conformance.sh",
+      "bytes": 11581,
+      "sha256": "f85dcb9e37fa8d94937e47e9bb70633d3401d58f78aaa55a9f5b60147c0cac3c"
+    },
+    {
+      "id": "src-00035",
+      "kind": "source",
+      "path": "tests/dispatch/T1304_adopt_records_guard.sh",
+      "bytes": 28615,
+      "sha256": "1047228221cb8ecab2f309542e09f0ac607dcd1ec7aaad1679a218739ea95dad"
+    },
+    {
+      "id": "src-00036",
+      "kind": "source",
+      "path": "tests/dispatch/T1304_cmux_binding_guard.sh",
+      "bytes": 10526,
+      "sha256": "8752f76b60730a213170a8854e810b0de522a0f09a4bd8ad43c6f097e3b61f6a"
+    },
+    {
+      "id": "src-00037",
+      "kind": "source",
+      "path": "tests/dispatch/T1304_controller_surface_guard.sh",
+      "bytes": 17907,
+      "sha256": "f0e087097ce0f1b7d9a8707ab928feb58730f1eb70605dbc6f400a1a64b2ab72"
+    },
+    {
+      "id": "src-00038",
+      "kind": "source",
+      "path": "tests/dispatch/T1304_ownership_guard.sh",
+      "bytes": 8158,
+      "sha256": "65810572f689573a45ddff19754d43962e55224cda8f1648b19d8c9c65151210"
+    },
+    {
+      "id": "src-00039",
+      "kind": "source",
+      "path": "tests/dispatch/T1304_readiness_layer_reader.sh",
+      "bytes": 9676,
+      "sha256": "e1daefac454c39b967e28d9632e369d5cda426bf89245ca794bdab76e775c705"
+    },
+    {
+      "id": "src-00040",
+      "kind": "source",
+      "path": "tests/dispatch/T1304_warp_tmux_layer.sh",
+      "bytes": 19632,
+      "sha256": "b0c8e33f1027a49bdcd76343e0f434e320c3cb140a3d76007629908e399e11f2"
+    },
+    {
+      "id": "src-00041",
+      "kind": "source",
+      "path": "tests/dispatch/T133_spawn_cwd_injection.sh",
+      "bytes": 23594,
+      "sha256": "8f4ffd450b121f201e62a9c4bd5cf1f13d4997e4201ba0c111e58aa86ebbc817"
+    },
+    {
+      "id": "src-00042",
+      "kind": "source",
+      "path": "tests/dispatch/T160_cleanup_close_evidence.sh",
+      "bytes": 13418,
+      "sha256": "e05cb5bc3695dedfd99ba6e568b65296a2ad895259f7ab654ea845125586c36b"
+    },
+    {
+      "id": "src-00043",
+      "kind": "source",
+      "path": "tests/dispatch/T161_cleanup_close_exit_batch.sh",
+      "bytes": 20680,
+      "sha256": "f1be6fa89046e2d4a0f3af8f325e2de6ba952d17be70bcbd79e236e3293acea6"
+    },
+    {
+      "id": "src-00044",
+      "kind": "source",
+      "path": "tests/dispatch/T162_cleanup_orphan_close.sh",
+      "bytes": 20356,
+      "sha256": "02a9390196087b0fb7e403a3935e6d2ba4be298830ec1344d701c737cd3fb353"
+    },
+    {
+      "id": "src-00045",
+      "kind": "source",
+      "path": "tests/dispatch/T23_workspace_host_adapter.sh",
+      "bytes": 23289,
+      "sha256": "0f1b7fb707b60069c6793fb2b4f32773b5827acd3fd1c66488af4769cf68356f"
+    },
+    {
+      "id": "src-00046",
+      "kind": "source",
+      "path": "tests/dispatch/T25_warp_adapter_degrade.sh",
+      "bytes": 11023,
+      "sha256": "2ba712a604894c8ad5625eba7c1106fd3d0aa4293fe96095939b6224d2d1bfc2"
+    },
+    {
+      "id": "src-00047",
+      "kind": "source",
+      "path": "tests/dispatch/T27_sole_close_idempotent.sh",
+      "bytes": 7077,
+      "sha256": "79e50c8d8b50c19899e3675bc4fd7d349d66a7f974d10dd9eec81b755d046055"
+    },
+    {
+      "id": "src-00048",
+      "kind": "source",
+      "path": "tests/dispatch/T32_cleanup_orphan_terminal.sh",
+      "bytes": 4393,
+      "sha256": "e8a48a5fe130e8c899cea35eebc22efeb66f968162821854bbe9f3a6816650a3"
+    },
+    {
+      "id": "src-00049",
+      "kind": "source",
+      "path": "tests/dispatch/T33_orphan_lookup_by_title.sh",
+      "bytes": 4407,
+      "sha256": "79ba683a7c34c4e1a14b2b99d84620383f11c9b89a699faa34b9b876972aa759"
+    },
+    {
+      "id": "src-00050",
+      "kind": "source",
+      "path": "tests/dispatch/T53_wh_cmux_open_contract.sh",
+      "bytes": 6697,
+      "sha256": "18d27ac6ff3a8d95cec3a3a70aa6d2f6c076ebf3c9f8efd19162340b5776f69f"
+    },
+    {
+      "id": "src-00051",
+      "kind": "source",
+      "path": "tests/dispatch/T54_wh_warp_open_contract.sh",
+      "bytes": 13929,
+      "sha256": "d205d550e5d0531568de9a8915aa97a07813e149acc0b2a7b63abb7caea70b7a"
+    },
+    {
+      "id": "src-00052",
+      "kind": "source",
+      "path": "tests/dispatch/T55_wh_legacy_terminal_open_contract.sh",
+      "bytes": 13520,
+      "sha256": "b714757e17756471cf6ed3c0cb1e8c7be62818b34b7dc18a8112d8265ae7ea07"
+    },
+    {
+      "id": "src-00053",
+      "kind": "source",
+      "path": "tests/dispatch/agent-metadata/g2c-pinned-clear.test.mjs",
+      "bytes": 51007,
+      "sha256": "30829394b89d3a951fde58a245b611fbb6de5a16eeacf902be020df1bef8054c"
+    },
+    {
+      "id": "src-00054",
+      "kind": "source",
+      "path": "tests/dispatch/cleanup-close-lib.sh",
+      "bytes": 17940,
+      "sha256": "a413fed4119480caa05e3a002ca6e5d7d221479dbde59434d87a3f03be7155cc"
+    },
+    {
+      "id": "src-00055",
+      "kind": "source",
+      "path": "tests/dispatch/lib.sh",
+      "bytes": 32158,
+      "sha256": "3b38aaa57ed499aa5c9e879fbc57d15112852f0228531e70c94b30567c111566"
+    },
+    {
+      "id": "src-00056",
+      "kind": "source",
+      "path": "tests/dispatch/peer-target.test.ts",
+      "bytes": 32653,
+      "sha256": "44c20069d03fc91ab7131f24a8045cfe139dca71de6dcde5831b1d190e510b6e"
+    },
+    {
+      "id": "src-00057",
+      "kind": "source",
+      "path": "tests/dispatch/reconciler-controller-link.test.ts",
+      "bytes": 16995,
+      "sha256": "fcf2de9c9e46e380a600737f84c15c908d8c70d309c6c88862739f6f7357c22a"
+    },
+    {
+      "id": "src-00058",
+      "kind": "source",
+      "path": "tests/dispatch/run-all.sh",
+      "bytes": 14068,
+      "sha256": "0e320be906964f8d0dd7b8d68d899e2c74c29b31f58b458bc29b36c3e0327066"
+    },
+    {
+      "id": "src-00059",
+      "kind": "source",
+      "path": "tests/dispatch/stubs/cmux-tree",
+      "bytes": 3075,
+      "sha256": "69010fab9ce2b0f6566225dbe775ccc0e6d47d2180d492697d17bc720408e240"
+    },
+    {
+      "id": "src-00060",
+      "kind": "source",
+      "path": "tests/dispatch/stubs/tmux",
+      "bytes": 7077,
+      "sha256": "275317f9d41eaa4c3ac2af03a7a8a08e87cfe7de06f7f09baa7974d221f06633"
+    },
+    {
+      "id": "src-00061",
+      "kind": "source",
+      "path": "tests/packaging/installed-boot-selector.test.mjs",
+      "bytes": 44440,
+      "sha256": "bd843da0382523f5b3dc959285e6e90be73a48473b776ebec29ff1deaef65185"
+    },
+    {
+      "id": "src-00062",
+      "kind": "source",
+      "path": "tests/packaging/orchestrator-boot-wizard.test.mjs",
+      "bytes": 119727,
+      "sha256": "4b02bc67722034a2a0755f86861eda78ecd49fb724d5272d03d282c727ba6862"
+    },
+    {
+      "id": "src-00063",
+      "kind": "source",
+      "path": "tests/report/mandatory-report-1170.fakes.mjs",
+      "bytes": 21099,
+      "sha256": "afc81131ac6223ae3c2edad778cee21dd232a89885206ee59fe7e20e74e4728d"
+    },
+    {
+      "id": "src-00064",
+      "kind": "source",
+      "path": "tests/session/open-session-adapter.test.ts",
+      "bytes": 18372,
+      "sha256": "845b0332cf58bdd5e22a46ad9a7fe12b1530a3bf4f5c969ebc2a05154aaf0aee"
+    },
+    {
+      "id": "src-00065",
+      "kind": "source",
+      "path": "tests/session/worker-sandbox-term.test.ts",
+      "bytes": 5479,
+      "sha256": "3bee3390b7f5aef6623250e477b4a8394cef4af933e2b76e8d8ee4711bac649f"
+    },
+    {
+      "id": "sarif",
+      "kind": "evidence",
+      "path": null,
+      "bytes": 598,
+      "sha256": "9e4d2f47a31526dbe6020ed1db22ba74015de6fee933df6dfa834dc102fcef1d"
+    },
+    {
+      "id": "receipt",
+      "kind": "evidence",
+      "path": null,
+      "bytes": 621,
+      "sha256": "2561bb18967ac671c87eb28aff8acaf32509127f0635252e09e040aa5ea27d6b"
+    },
+    {
+      "id": "scope",
+      "kind": "evidence",
+      "path": null,
+      "bytes": 1632,
+      "sha256": "4864a161dc1c46aaa06c0d800889d34a64b7cede3197304a25250e0273da5502"
+    }
+  ],
+  "findings": []
+}

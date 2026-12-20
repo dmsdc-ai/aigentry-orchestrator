@@ -1,86 +1,26 @@
 {
   "schema_version": 1,
-  "release_group": "release-1293",
+  "release_group": "release-1304",
   "tasks": [
     {
-      "id": 507,
-      "release_component": "focus-preservation"
+      "id": 1291,
+      "release_component": "controller-link"
     },
     {
-      "id": 652,
-      "release_component": "worker-confinement"
+      "id": 1294,
+      "release_component": "controller-link-pump-handoff"
     },
     {
-      "id": 1136,
-      "release_component": "workflow-runtime"
+      "id": 1302,
+      "release_component": "worker-login-guidance"
     },
     {
-      "id": 1170,
-      "release_component": "scoped-telepty"
+      "id": 1303,
+      "release_component": "worker-spawn"
     },
     {
-      "id": 1195,
-      "release_component": "admission-fixture"
-    },
-    {
-      "id": 1200,
-      "release_component": "worker-stall"
-    },
-    {
-      "id": 1201,
-      "release_component": "context-handoff"
-    },
-    {
-      "id": 1202,
-      "release_component": "integrated-release"
-    },
-    {
-      "id": 1203,
-      "release_component": "snapshot-compact"
-    },
-    {
-      "id": 1204,
-      "release_component": "cross-cli-context"
-    },
-    {
-      "id": 1206,
-      "release_component": "model-routing"
-    },
-    {
-      "id": 1208,
-      "release_component": "worker-auth-refresh"
-    },
-    {
-      "id": 1211,
-      "release_component": "unified-cli"
-    },
-    {
-      "id": 1223,
-      "release_component": "catalog-validation"
-    },
-    {
-      "id": 1270,
-      "release_component": "busy-bound-dispatch"
-    },
-    {
-      "id": 1282,
-      "release_component": "trusted-publishing"
-    },
-    {
-      "id": 1284,
-      "release_component": "codex-footer-reader"
-    },
-    {
-      "id": 1286,
-      "release_component": "workspace-line-integration"
-    },
-    {
-      "id": 1289,
-      "release_component": "same-named-controller"
-    },
-    {
-      "id": 1293,
-      "release_component": "no-nested-telepty"
+      "id": 1304,
+      "release_component": "terminal-layer"
     }
   ]
 }

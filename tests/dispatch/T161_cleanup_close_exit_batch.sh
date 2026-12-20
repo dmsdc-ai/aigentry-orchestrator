@@ -97,6 +97,9 @@ v2_list() {
     first=0
     printf "{\"id\":\"%s\",\"command\":\"claude\",\"healthStatus\":\"%s\",\"cmuxWorkspaceId\":\"%s\"}" \
       "$sid" "$h" "$ws" >> "$FAKE_LIST_FILE"
+    # task 1304 r6 (F01): each listed session's close is PROVEN by the record wh_open
+    # writes (workspace/surface ids) and cmux tree's answer — see cleanup-close-lib.sh.
+    t_cmux_seed "$sid" "$ws"
   done
   printf "]" >> "$FAKE_LIST_FILE"
 }
@@ -195,6 +198,19 @@ cc_expect_exit "$rc" 0 "A20) genuine known-gone session still exits 0 (unchanged
 cc_has "session not in telepty list: sid-v2-a3" "A21) the known-gone arm was taken" "$CC_EVID/a3-known-gone.out"
 v2_cleaned_mark sid-v2-a3 "A22) known-gone sid is still marked cleaned"
 cc_assert_no_kills "A23) kill tripwire stayed empty on the known-gone arm"
+
+# U1..U4) task 1304 r6 (F01): an in-list sid whose workspace NOTHING proves (no record,
+# and telepty gives no surface/owner binding) is refused: exit 1, no close attempt, no
+# cleaned mark — while the registry DELETE still runs, as for any failed close.
+v2_reset u1
+v2_list "sid-v2-u1:ws-v2-u1:DISCONNECTED"
+rm -f "$AIGENTRY_WH_STATE_DIR/sid-v2-u1.rec" "$AIGENTRY_WH_STATE_DIR/sid-v2-u1.closed"
+v2_fail_ws
+rc=$(v2_run u1-unproven sid-v2-u1)
+cc_expect_exit "$rc" 1 "U1) unproven workspace: CLI PROCESS exit is non-zero"
+cc_assert_cmux_count "close-workspace" 0 "U2) unproven workspace: no close was attempted"
+v2_no_cleaned_mark sid-v2-u1 "U3) unproven sid is NOT marked cleaned"
+v2_delete_called sid-v2-u1 "U4) the registry DELETE still ran for the refused sid"
 
 # A24..A26) PROTECTED sid refusal (Rule 28) unchanged and still exit 1.
 v2_reset a4

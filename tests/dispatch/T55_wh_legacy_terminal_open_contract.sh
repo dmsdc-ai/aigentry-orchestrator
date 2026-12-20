@@ -7,7 +7,8 @@
 #
 # A) fire-and-forget spawn: wh_open routes via AIGENTRY_WORKSPACE_HOST=<term> to
 #    _wh_<term>_open, issues the host spawn command wrapping `telepty allow --id <sid>`
-#    (or `telepty spawn` for headless), and emits exactly <sid> on stdout, rc 0.
+#    (or `telepty spawn` for headless), and emits exactly <sid> on stdout, rc 0 —
+#    except tmux, which emits its new window's id `@N` (task 1304 D3 handle).
 # B) aterm/wezterm CLI absent → _wh_fallback_spawn (daemon PTY), still emits <sid>.
 # C) iterm spawn failure (osascript fails) → return 2, NO handle (legacy `exit 2`).
 # D) BC2 ready_attestation declared per adapter (= `none`: the byte-equivalent move
@@ -41,18 +42,34 @@ WEZ_LOG="$T_TMP/wezterm.log"
 TMUX_LOG="$T_TMP/tmux.log"
 OSA_LOG="$T_TMP/osa.log"
 
-mk_stub() { # <name> <log-or-empty>  → records argv (and stdin if log set), exit $RC.
-  local name="$1" log="${2:-}"
+mk_stub() { # <name> <log-or-empty>  → records argv, exit $RC. Only osascript (the iTerm
+  # AppleScript arrives on its stdin heredoc) also records stdin; every argv-only recorder
+  # reads nothing, so an inherited open stdin can never block it (N01).
+  local name="$1" log="${2:-}" drain=": no stdin"
+  [ "$name" = osascript ] && drain='cat >> "'"${log:-/dev/null}"'" 2>/dev/null || true'
   cat > "$STUB_BIN/$name" <<EOF
 #!/usr/bin/env bash
 printf '%s\n' "$name \$*" >> "${log:-/dev/null}"
-cat >> "${log:-/dev/null}" 2>/dev/null || true
+$drain
 exit \${STUB_RC:-0}
 EOF
   chmod +x "$STUB_BIN/$name"
 }
 
-CURATED="$STUB_BIN:/bin:/usr/bin"
+# task 1304 r14: the host's /bin and /usr/bin WITHOUT the terminal CLIs this guard stubs or
+# tests as absent (aterm, wezterm, tmux, osascript, cmux), as symlinks. With /bin:/usr/bin
+# itself on PATH, a host that has one of them installed (measured on a Linux controller:
+# /usr/bin/wezterm) answered the "CLI absent" legs with the REAL tool — not hermetic, and it
+# started a real WezTerm mux. The fallback's own tmux probe is covered the same way.
+HOSTBIN="$T_TMP/hostbin"; mkdir -p "$HOSTBIN"
+for hostdir in /bin /usr/bin; do
+  for hostexe in "$hostdir"/*; do
+    case "${hostexe##*/}" in aterm|wezterm|tmux|osascript|cmux) continue ;; esac
+    if [ -x "$hostexe" ] && [ ! -e "$HOSTBIN/${hostexe##*/}" ]; then ln -s "$hostexe" "$HOSTBIN/${hostexe##*/}" 2>/dev/null || true; fi
+  done
+done
+
+CURATED="$STUB_BIN:$HOSTBIN"
 
 # run_open <term> [extra-env...]  → OUT RC ERRTXT (forced <term> adapter).
 run_open() {
@@ -104,12 +121,24 @@ run_open aterm
 [ "$RC" -eq 0 ]                        || fail "aterm-fallback: rc=$RC want 0 (err: $ERRTXT)"
 printf '%s\n' "$OUT" | grep -qx "$SID" || fail "aterm-fallback: stdout='$OUT' want '$SID'"
 
-# A-tmux: tmux new-window issued via platform::, wrapping telepty allow, emits sid.
+# A-tmux: tmux new-window issued via platform::, wrapping telepty allow, emits the new
+# window's id (task 1304 D3: a handle the lifecycle verbs can address, not the sid).
 mk_stub tmux "$TMUX_LOG"
+# The recorder above answers nothing on stdout; real tmux prints the id `-P -F
+# '#{window_id}'` asks for, so this stub does too (and still records argv).
+cat > "$STUB_BIN/tmux" <<EOF
+#!/usr/bin/env bash
+printf '%s\n' "tmux \$*" >> "$TMUX_LOG"
+[ "\$1" = new-window ] && echo "@55"
+exit \${STUB_RC:-0}
+EOF
+chmod +x "$STUB_BIN/tmux"
 run_open tmux
 [ "$RC" -eq 0 ]                        || fail "tmux: rc=$RC want 0 (err: $ERRTXT)"
-printf '%s\n' "$OUT" | grep -qx "$SID" || fail "tmux: stdout='$OUT' want '$SID'"
+[ "$OUT" = "@55" ]                     || fail "tmux: stdout='$OUT' want the window id '@55' (task 1304 handle)"
 grep -q 'new-window' "$TMUX_LOG"       || fail "tmux: new-window not issued. log:
+$(cat "$TMUX_LOG")"
+grep -qF -- "-n $SID -P -F #{window_id} " "$TMUX_LOG" || fail "tmux: the window is not named for the sid, or its id was not requested. log:
 $(cat "$TMUX_LOG")"
 # #926: `--id '$SID'` -> `--id $(printf %q)`. Computed, not hardcoded, so this stays
 # an assertion about the SHAPE (sid is %q-quoted) rather than about one sid's bytes.
@@ -185,14 +214,14 @@ d() { env -i PATH="/bin:/usr/bin" "$@" "$BASH_BIN" -c '. "'"$LIB"'"; detect_term
 # the lifecycle adapter (no cmux on PATH → headless, NOT tmux/iterm).
 a() { env -i PATH="$1" "$BASH_BIN" -c 'unset AIGENTRY_WORKSPACE_HOST
        TMUX=/tmp/t TERM_PROGRAM=iTerm.app; . "'"$LIB"'"; _wh_adapter' 2>/dev/null; }
-[ "$(a /bin:/usr/bin)" = "headless" ] || fail "E: _wh_adapter auto-detect must stay headless (no cmux on PATH), not follow TMUX/TERM_PROGRAM"
+[ "$(a "$HOSTBIN")" = "headless" ] || fail "E: _wh_adapter auto-detect must stay headless (no cmux on PATH), not follow TMUX/TERM_PROGRAM"
 # cmux on PATH → cmux (the live orchestrator's lifecycle host).
 cat > "$STUB_BIN/cmux" <<'EOF'
 #!/usr/bin/env bash
 exit 0
 EOF
 chmod +x "$STUB_BIN/cmux"
-[ "$(a "$STUB_BIN:/bin:/usr/bin")" = "cmux" ] || fail "E: _wh_adapter auto-detect must select cmux when on PATH"
+[ "$(a "$STUB_BIN:$HOSTBIN")" = "cmux" ] || fail "E: _wh_adapter auto-detect must select cmux when on PATH"
 rm -f "$STUB_BIN/cmux"
 
 # === F: BC3 Tier classification table declared in the registry ============== #
@@ -207,7 +236,8 @@ done
 verbs=$("$BASH_BIN" -c '. "'"$LIB"'"; declare -F | sed -n "s/^declare -f //p" | grep "^wh_" | sort | tr "\n" " "')
 # #1162 G2c: the three reviewed per-surface metadata verbs, listed literally (never
 # derived from workspace-host.sh) so an added or dropped wh_ export still fails here.
-want="wh_agent_meta_caps wh_agent_meta_clear wh_agent_meta_set wh_alive wh_clear_status wh_close wh_close_for_sid wh_focus wh_list_ids wh_lookup wh_open wh_prune_orphans wh_set_status "
+# task 1304 ADR D4: wh_read_screen reopens the boundary on purpose (readiness reads it).
+want="wh_adopt_for_sid wh_agent_meta_caps wh_agent_meta_clear wh_agent_meta_set wh_alive wh_clear_status wh_close wh_close_for_sid wh_focus wh_list_ids wh_lookup wh_open wh_prune_orphans wh_read_screen wh_set_status "
 [ "$verbs" = "$want" ] || fail "G: public verb set drift (BC2 9-verb boundary).
   got:  $verbs
   want: $want"

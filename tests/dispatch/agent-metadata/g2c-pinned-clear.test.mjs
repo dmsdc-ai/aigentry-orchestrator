@@ -35,6 +35,13 @@ const SID = "w1162-cl";
 const CLEAR = "surface.agent_metadata.clear";
 const SET = "surface.agent_metadata.set";
 const WS = "0e116200-0000-4000-8000-0000000000aa";
+// Task 1304 r6 (F01): the workspace close is PROVEN by the record wh_open writes for a cmux
+// session (its workspace + surface ids) against cmux tree's answer — one read-only
+// `cmux --json --id-format uuids tree --workspace <WS>` call right before close-workspace.
+const WS_SURFACE = "0e116200-0000-4000-8000-0000000000ab";
+const TREE = ["cmux", "--json", "--id-format", "uuids", "tree", "--workspace", WS];
+const treeAnswer = () => JSON.stringify({ windows: [{ id: "fixture-window", workspaces: [{ id: WS,
+  panes: [{ id: "fixture-pane", surfaces: [{ id: WS_SURFACE, type: "terminal", tty: "ttys900" }] }] }] }] }) + "\n";
 const PORT = "59999";
 
 const A_IDS = { attempt: "a1162000-0000-4000-8000-00000000000a", workspace_id: "a1162000-0000-4000-8000-0000000000a1",
@@ -118,8 +125,14 @@ function rig(run, w, { cmux = {}, fakes = {}, list, ps } = {}) {
     capabilities: { stdout: caps() },
     [`rpc:${CLEAR}`]: { stdout: JSON.stringify({ status: "cleared" }) },
     "close-workspace": { rc: 0 },
+    "--id-format": { stdout: treeAnswer() }, // r6: `cmux --json --id-format uuids tree …`
     ...cmux,
   }));
+  // r6: the layer record of SID (private HOME), as wh_open writes it for a cmux session.
+  const whState = path.join(run.home, ".aigentry", "workspace-host");
+  fs.mkdirSync(whState, { recursive: true });
+  fs.writeFileSync(path.join(whState, `${SID}.rec`), ["v2", `sid=${SID}`, "attempt=fixture-attempt", "state=open",
+    "adapter=cmux", `handle=${WS}`, `cmux_workspace=${WS}`, `cmux_surface=${WS_SURFACE}`, ""].join("\n"));
   wrapper(run, "telepty", "telepty");
   wrapper(run, "curl", "curl");
   wrapper(run, "ps", "ps-path");
@@ -202,7 +215,7 @@ function legacy({ sid = SID, kill = "killed", close = "ok" } = {}) {
   if (kill === "killed") { stdout.push(L(`killed parent telepty-allow PID 5000 for ${sid}`)); seq.push(["kill", "-TERM", "5000"]); }
   if (kill === "no-parent") stdout.push(L(`no parent telepty-allow process for ${sid} (already exited?)`));
   if (kill === "refused") stderr += REFUSE_KILL(sid);
-  seq.push(["cmux", "close-workspace", "--workspace", WS]);
+  seq.push(TREE, ["cmux", "close-workspace", "--workspace", WS]);
   if (close === "ok") stdout.push(L(`workspace host closed: ${sid} (${WS})`));
   else {
     stdout.push(L(`workspace host close failed for ${sid} (${WS}): release UNCONFIRMED — neither release nor retention was observed [close-refused]`));
@@ -746,7 +759,7 @@ test("PC-C20 --all-disconnected: per-sid clear/veto never changes 'cleaned: N' o
       "cleaned: 2 disconnected sessions", ""],
     stderr: "",
     seq: [["telepty", "list", "--json"], REPORT_LIST(SID), ["telepty", "list", "--json"], ["kill", "-TERM", "5000"],
-      ["cmux", "close-workspace", "--workspace", WS], DELETE(SID), ...REGISTRY(SID), REPORT_LIST(SID),
+      TREE, ["cmux", "close-workspace", "--workspace", WS], DELETE(SID), ...REGISTRY(SID), REPORT_LIST(SID),
       REPORT_LIST(two), ["telepty", "list", "--json"], DELETE(two), ...REGISTRY(two), REPORT_LIST(two)],
   });
   assert.equal(psCount(r), 2 + 2 + 1 + 1,

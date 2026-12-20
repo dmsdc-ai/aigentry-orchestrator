@@ -201,7 +201,7 @@ cc_teardown() {
 cc_fake_cmux_default() {
   {
     printf '%s\n' '#!/usr/bin/env bash' \
-      "printf '%s\\n' \"\$*\" >> \"$CMUX_CALLS\"" 'exit 0'
+      "printf '%s\\n' \"\$*\" >> \"$CMUX_CALLS\"" "$T_CMUX_TREE_ROUTE" 'exit 0'
   } > "$STUB_BIN/cmux"
   chmod +x "$STUB_BIN/cmux"
 }
@@ -210,6 +210,7 @@ cc_fake_cmux() {
   {
     printf '%s\n' '#!/usr/bin/env bash' \
       "printf '%s\\n' \"\$*\" >> \"$CMUX_CALLS\"" \
+      "$T_CMUX_TREE_ROUTE" \
       'case "$1" in'
     cat
     printf '%s\n' '  *) exit 0;;' 'esac'
@@ -252,10 +253,19 @@ cc_fake_kill() {
 
 # ── seed ──────────────────────────────────────────────────────────────────────
 # cc_list_one <sid> <host_id> [health] — what the stub `telepty list --json`
-# reports.
+# reports. task 1304 r6 (F01): the sid also gets the cmux record wh_open writes (its
+# workspace/surface ids, lib.sh t_cmux_seed) and cmux tree answers for that workspace, so
+# the close these guards measure is a PROVEN one. cc_list_unproven is the same row with
+# no record — the shape the layer must refuse without closing anything.
 cc_list_one() {
   printf '[{"id":"%s","command":"claude","healthStatus":"%s","cmuxWorkspaceId":"%s"}]' \
     "$1" "${3:-CONNECTED}" "$2" > "$FAKE_LIST_FILE"
+  t_cmux_seed "$1" "$2"
+}
+cc_list_unproven() {
+  printf '[{"id":"%s","command":"claude","healthStatus":"%s","cmuxWorkspaceId":"%s"}]' \
+    "$1" "${3:-CONNECTED}" "$2" > "$FAKE_LIST_FILE"
+  rm -f "$AIGENTRY_WH_STATE_DIR/$1.rec" "$AIGENTRY_WH_STATE_DIR/$1.closed"
 }
 
 # ── assertions ────────────────────────────────────────────────────────────────

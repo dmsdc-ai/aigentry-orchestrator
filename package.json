@@ -1,6 +1,6 @@
 {
   "name": "@dmsdc-ai/aigentry-orchestrator",
-  "version": "0.2.8",
+  "version": "0.2.9",
   "type": "module",
   "description": "Aigentry orchestrator session/persistence library (ADR §6 #14 et al.)",
   "license": "MIT",
@@ -40,6 +40,7 @@
     "docs/rules.md",
     "docs/model-profiles/model-routing-profile.md",
     "docs/model-profiles/model-catalog.json",
+    "docs/setup/controller-link.md",
     "docs/setup/dispatch-capacity.md",
     "docs/setup/orchestrator-boot.md",
     "docs/setup/worker-reports.md",
